@@ -5,6 +5,8 @@ import { ConfigModule } from '@nestjs/config';
 import { AppService } from './app.service';
 import { AuthModule } from './modules/auth/auth.module';
 import { User } from './modules/users/entities/user.entity';
+import { SellerModule } from './modules/seller/seller.module';
+import { SriModule } from './modules/seller/sri/sri.module';
 
 @Module({
   imports: [
@@ -19,9 +21,12 @@ import { User } from './modules/users/entities/user.entity';
       password: process.env.DB_PASSWORD || 'big_ban_secure_password_2026',
       database: process.env.DB_NAME || 'big_ban_community_db',
       entities: [User],
+      autoLoadEntities: true,
       synchronize: true, 
     }),
-    AuthModule
+    AuthModule,
+    SellerModule,
+    SriModule,
   ],
   controllers: [AppController],
   providers: [AppService],
