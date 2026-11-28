@@ -103,7 +103,7 @@ export class SriXmlBuilderService {
   <infoTributaria>
     <ambiente>${ambiente}</ambiente>
     <tipoEmision>1</tipoEmision>
-    <razonSocial>${this.escaparXml(vendedor.nombreComercial)}</razonSocial>
+    <razonSocial>${this.escaparXml(process.env.SRI_RAZON_SOCIAL || vendedor.nombreComercial)}</razonSocial>
     <nombreComercial>${this.escaparXml(vendedor.nombreComercial)}</nombreComercial>
     <ruc>${this.escaparXml(vendedor.identificacionFiscal)}</ruc>
     <claveAcceso>${claveAcceso}</claveAcceso>

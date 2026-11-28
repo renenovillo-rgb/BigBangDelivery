@@ -10,6 +10,8 @@ import { Repository } from 'typeorm';
 import { FacturaSriEntity, EstadoComprobanteSri } from '../entities/factura-sri.entity';
 import { SriKeyGeneratorService } from './sri-key-generator.service';
 import { SriXmlBuilderService } from './sri-xml-builder.service';
+import { SriXmlSignerService } from './sri-xml-signer.service';
+import { SriSoapClientService } from './sri-soap-client.service';
 import { EmitirFacturaPruebaDto } from '../dto/emitir-factura-prueba.dto';
 import { PerfilVendedorEntity } from '../../entities/perfil-vendedor.entity';
 
@@ -22,6 +24,8 @@ export class SriService {
     private readonly perfilRepo: Repository<PerfilVendedorEntity>,
     private readonly keyGenerator: SriKeyGeneratorService,
     private readonly xmlBuilder: SriXmlBuilderService,
+    private readonly xmlSigner: SriXmlSignerService,
+    private readonly soapClient: SriSoapClientService,
     private readonly configService: ConfigService,
   ) {}
 
@@ -33,9 +37,6 @@ export class SriService {
     return perfil;
   }
 
-  /**
-   * Calcula el siguiente secuencial de 9 dígitos aislado por vendedor
-   */
   private async obtenerSiguienteSecuencial(vendedorId: string): Promise<string> {
     const ultimaFactura = await this.facturaRepo.findOne({
       where: { vendedorId },
@@ -82,6 +83,41 @@ export class SriService {
       datosFactura: dto,
     });
 
+    // Flujo 1: Modo Simulación (sin archivo .p12)
+    if (modoSimulacion) {
+      const facturaSimulada = this.facturaRepo.create({
+        vendedorId: vendedor.id,
+        pedidoId: null,
+        secuencial,
+        numeroFactura,
+        claveAcceso,
+        ambiente,
+        estadoSri: EstadoComprobanteSri.AUTORIZADA,
+        clienteTipoIdentificacion: dto.clienteTipoIdentificacion,
+        clienteIdentificacion: dto.clienteIdentificacion,
+        clienteRazonSocial: dto.clienteRazonSocial,
+        clienteEmail: dto.clienteEmail ?? null,
+        subtotalSinImpuestos: resultadoXml.subtotalSinImpuestos,
+        subtotalIva15: resultadoXml.subtotalIva15,
+        valorIva: resultadoXml.valorIva,
+        importeTotal: resultadoXml.importeTotal,
+        xmlGenerado: resultadoXml.xml,
+        xmlAutorizado: resultadoXml.xml,
+        fechaAutorizacion: new Date(),
+        mensajesError: null,
+      });
+
+      const guardada = await this.facturaRepo.save(facturaSimulada);
+      return this.formatearRespuestaFactura(
+        guardada,
+        true,
+        'Factura generada y autorizada en MODO SIMULACIÓN local.',
+      );
+    }
+
+    // Flujo 2: Firma real XAdES-BES + Envío SOAP a los Web Services del SRI
+    const xmlFirmado = this.xmlSigner.firmarXmlXadesBes(resultadoXml.xml);
+
     const factura = this.facturaRepo.create({
       vendedorId: vendedor.id,
       pedidoId: null,
@@ -89,9 +125,7 @@ export class SriService {
       numeroFactura,
       claveAcceso,
       ambiente,
-      estadoSri: modoSimulacion
-        ? EstadoComprobanteSri.AUTORIZADA
-        : EstadoComprobanteSri.PENDIENTE,
+      estadoSri: EstadoComprobanteSri.FIRMADA,
       clienteTipoIdentificacion: dto.clienteTipoIdentificacion,
       clienteIdentificacion: dto.clienteIdentificacion,
       clienteRazonSocial: dto.clienteRazonSocial,
@@ -100,30 +134,83 @@ export class SriService {
       subtotalIva15: resultadoXml.subtotalIva15,
       valorIva: resultadoXml.valorIva,
       importeTotal: resultadoXml.importeTotal,
-      xmlGenerado: resultadoXml.xml,
-      xmlAutorizado: modoSimulacion ? resultadoXml.xml : null,
-      fechaAutorizacion: modoSimulacion ? new Date() : null,
+      xmlGenerado: xmlFirmado,
+      xmlAutorizado: null,
+      fechaAutorizacion: null,
       mensajesError: null,
     });
 
-    const guardada = await this.facturaRepo.save(factura);
+    let guardada = await this.facturaRepo.save(factura);
 
+    // Paso A: Recepción en el SRI
+    const respRecepcion = await this.soapClient.enviarComprobante(xmlFirmado, ambiente);
+
+    if (respRecepcion.estado !== 'RECIBIDA') {
+      guardada.estadoSri = EstadoComprobanteSri.DEVUELTA;
+      guardada.mensajesError = respRecepcion.mensajes.join(' | ') || 'Comprobante devuelto por el SRI.';
+      guardada = await this.facturaRepo.save(guardada);
+
+      return this.formatearRespuestaFactura(
+        guardada,
+        false,
+        `El SRI devolvió el comprobante: ${guardada.mensajesError}`,
+      );
+    }
+
+    guardada.estadoSri = EstadoComprobanteSri.RECIBIDA;
+    guardada = await this.facturaRepo.save(guardada);
+
+    // Pausa breve para que el SRI procese el comprobante en cola offline
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+
+    // Paso B: Autorización en el SRI
+    const respAutorizacion = await this.soapClient.consultarAutorizacion(claveAcceso, ambiente);
+
+    if (respAutorizacion.estado === 'AUTORIZADO') {
+      guardada.estadoSri = EstadoComprobanteSri.AUTORIZADA;
+      guardada.xmlAutorizado = respAutorizacion.comprobanteAutorizadoXml || xmlFirmado;
+      guardada.fechaAutorizacion = respAutorizacion.fechaAutorizacion || new Date();
+      guardada.mensajesError = null;
+    } else if (respAutorizacion.estado === 'NO AUTORIZADO') {
+      guardada.estadoSri = EstadoComprobanteSri.NO_AUTORIZADA;
+      guardada.mensajesError =
+        respAutorizacion.mensajes.join(' | ') || 'Comprobante no autorizado por el SRI.';
+    } else {
+      guardada.mensajesError =
+        respAutorizacion.mensajes.join(' | ') || 'Comprobante recibido, pendiente de autorización.';
+    }
+
+    guardada = await this.facturaRepo.save(guardada);
+
+    return this.formatearRespuestaFactura(
+      guardada,
+      false,
+      guardada.estadoSri === EstadoComprobanteSri.AUTORIZADA
+        ? '¡Factura firmada y AUTORIZADA por el SRI!'
+        : `Estado SRI: ${guardada.estadoSri}. ${guardada.mensajesError ?? ''}`,
+    );
+  }
+
+  private formatearRespuestaFactura(
+    factura: FacturaSriEntity,
+    modoSimulacion: boolean,
+    mensaje: string,
+  ) {
     return {
       modoSimulacion,
-      mensaje: modoSimulacion
-        ? 'Factura generada y autorizada en MODO SIMULACIÓN local (pendiente certificado .p12).'
-        : 'Factura generada en cola para firma y envío SOAP al SRI.',
+      mensaje,
       factura: {
-        id: guardada.id,
-        numeroFactura: guardada.numeroFactura,
-        claveAcceso: guardada.claveAcceso,
-        estadoSri: guardada.estadoSri,
-        subtotalSinImpuestos: guardada.subtotalSinImpuestos,
-        subtotalIva15: guardada.subtotalIva15,
-        valorIva: guardada.valorIva,
-        importeTotal: guardada.importeTotal,
-        fechaEmision: guardada.fechaEmision,
-        fechaAutorizacion: guardada.fechaAutorizacion,
+        id: factura.id,
+        numeroFactura: factura.numeroFactura,
+        claveAcceso: factura.claveAcceso,
+        estadoSri: factura.estadoSri,
+        subtotalSinImpuestos: factura.subtotalSinImpuestos,
+        subtotalIva15: factura.subtotalIva15,
+        valorIva: factura.valorIva,
+        importeTotal: factura.importeTotal,
+        fechaEmision: factura.fechaEmision,
+        fechaAutorizacion: factura.fechaAutorizacion,
+        mensajesError: factura.mensajesError,
       },
     };
   }
