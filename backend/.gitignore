@@ -57,3 +57,17 @@ pids
 
 # Diagnostic reports (https://nodejs.org/api/report.html)
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# Archivos de entorno y credenciales
+.env.production
+.env.local
+
+# Certificados criptográficos SRI y llaves privadas
+certs/*.p12
+certs/*.pfx
+certs/*.pem
+certs/*.key
+
+# Archivos temporales de firma XML / RIDE PDF
+uploads/pdf/*
+uploads/xml/*

@@ -1,0 +1,84 @@
+import {
+  Controller,
+  Get,
+  Post,
+  Put,
+  Patch,
+  Delete,
+  Body,
+  Param,
+  Query,
+  Req,
+  UseGuards,
+  ParseUUIDPipe,
+} from '@nestjs/common';
+import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
+import { EstadoProducto, TipoItem } from '../entities/product.entity';
+import { UpdateProductDto } from '../dto/update-product.dto';
+import { CreateStoryRequestDto } from '../dto/create-story-request.dto';
+import { CreateProductDto } from '../dto/create-product.dto';
+import { CreateProfileRequestDto } from '../dto/create-profile-request.dto';
+import { SellerService } from '../service/seller.service';
+
+
+@Controller('vendedor')
+@UseGuards(JwtAuthGuard)
+export class SellerController {
+  constructor(private readonly sellerService: SellerService) {}
+
+  // Extrae el ID del usuario sin importar si jwt.strategy.ts lo guarda como 'id' o 'sub'
+  private extractUserId(req: any): string {
+    return req.user?.id || req.user?.sub || req.user?.userId;
+  }
+
+  // --- PERFIL ---
+  @Get('perfil')
+  getPerfil(@Req() req: any) {
+    return this.sellerService.getPerfil(this.extractUserId(req));
+  }
+
+  @Post('perfil/solicitud-cambio')
+  solicitarCambioPerfil(@Req() req: any, @Body() dto: CreateProfileRequestDto) {
+    return this.sellerService.crearSolicitudCambioPerfil(this.extractUserId(req), dto);
+  }
+
+  // --- PRODUCTOS ---
+  @Get('productos')
+  getProductos(
+    @Req() req: any,
+    @Query('tipo') tipo?: TipoItem,
+    @Query('estado') estado?: EstadoProducto,
+  ) {
+    return this.sellerService.getProductos(this.extractUserId(req), tipo, estado);
+  }
+
+  @Post('productos')
+  createProducto(@Req() req: any, @Body() dto: CreateProductDto) {
+    return this.sellerService.createProducto(this.extractUserId(req), dto);
+  }
+
+  @Put('productos/:id')
+  updateProducto(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateProductDto,
+  ) {
+    return this.sellerService.updateProducto(this.extractUserId(req), id, dto);
+  }
+
+  @Delete('productos/:id')
+  deleteProducto(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) {
+    return this.sellerService.deleteProducto(this.extractUserId(req), id);
+  }
+
+  // --- HISTORIAS ---
+  @Get('historias')
+  getHistorias(@Req() req: any) {
+    return this.sellerService.getHistorias(this.extractUserId(req));
+  }
+
+  @Post('historias')
+  createHistoria(@Req() req: any, @Body() dto: CreateStoryRequestDto) {
+    return this.sellerService.createHistoria(this.extractUserId(req), dto);
+  }
+}
