@@ -1,4 +1,5 @@
-import { IsIn, IsNotEmpty, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsIn, IsNotEmpty, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { IsIdentificacionEcuador } from '../validators/ecuador-id.validator';
 
 const CAMPOS_PERMITIDOS = [
   'telefono',
@@ -19,6 +20,10 @@ export class CreateProfileRequestDto {
   @IsString()
   @IsNotEmpty({ message: 'El nuevo valor es obligatorio.' })
   @MaxLength(250, { message: 'El nuevo valor no puede superar los 250 caracteres.' })
+  @ValidateIf((o) => o.campoAModificar === 'identificacionFiscal')
+  @IsIdentificacionEcuador(undefined, {
+    message: 'La identificación fiscal debe ser una Cédula (10 dígitos) o RUC (13 dígitos) ecuatoriano válido.',
+  })
   nuevoValor: string;
 
   @IsString()

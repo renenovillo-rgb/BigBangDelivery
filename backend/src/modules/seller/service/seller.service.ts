@@ -40,6 +40,20 @@ export class SellerService {
     return perfil;
   }
 
+  private validarFechaCaducidadVigente(fechaCaducidad?: string) {
+    if (!fechaCaducidad) return;
+
+    const hoyEcuador = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: 'America/Guayaquil',
+    }).format(new Date()); // Formato YYYY-MM-DD
+
+    if (fechaCaducidad < hoyEcuador) {
+      throw new BadRequestException(
+        'No se puede registrar ni mantener activo un producto perecible con fecha de caducidad vencida.',
+      );
+    }
+  }
+
   // ==========================================
   // 1. GESTIÓN DE PERFIL Y SOLICITUDES
   // ==========================================
@@ -95,10 +109,14 @@ export class SellerService {
   async createProducto(usuarioId: string, dto: CreateProductDto) {
     const perfil = await this.getVendedorAutenticado(usuarioId);
 
+    if (dto.tipo === TipoItem.PERECIBLE) {
+      this.validarFechaCaducidadVigente(dto.fechaCaducidad);
+    }
+
     const nuevoProducto = this.productoRepo.create({
       ...dto,
+      tarifaIva: dto.tarifaIva ?? 15,
       vendedorId: perfil.id,
-      // Regla de negocio: todo ítem nuevo pasa primero por moderación del Admin
       estado: EstadoProducto.PENDIENTE_REVISION,
     });
 
@@ -113,9 +131,21 @@ export class SellerService {
       throw new NotFoundException('El producto o servicio no existe.');
     }
 
-    // Aislamiento de datos: verifica que el producto pertenezca a esta tienda
     if (producto.vendedorId !== perfil.id) {
       throw new ForbiddenException('No tienes permisos para modificar este producto.');
+    }
+
+    const tipoFinal = dto.tipo ?? producto.tipo;
+    const fechaCaducidadFinal = dto.fechaCaducidad ?? producto.fechaCaducidad;
+
+    if (tipoFinal === TipoItem.PERECIBLE) {
+      this.validarFechaCaducidadVigente(fechaCaducidadFinal);
+    }
+
+    // Si estaba rechazado y el vendedor lo corrige, vuelve a revisión sin despublicar los que ya estaban PUBLICADOS por cambios menores de precio/stock
+    if (producto.estado === EstadoProducto.RECHAZADO) {
+      producto.estado = EstadoProducto.PENDIENTE_REVISION;
+      producto.motivoRechazo = null as any;
     }
 
     Object.assign(producto, dto);
@@ -178,5 +208,38 @@ export class SellerService {
     });
 
     return this.solicitudHistoriaRepo.save(nuevaHistoria);
+  }
+
+  async updateHistoria(
+    usuarioId: string,
+    historiaId: string,
+    dto: { historiaPropuesta?: string; mediaUrl?: string },
+  ) {
+    const perfil = await this.getVendedorAutenticado(usuarioId);
+    const historia = await this.solicitudHistoriaRepo.findOne({ where: { id: historiaId } });
+
+    if (!historia) {
+      throw new NotFoundException('La historia solicitada no existe.');
+    }
+
+    if (historia.vendedorId !== perfil.id) {
+      throw new ForbiddenException('No tienes permisos para editar esta historia.');
+    }
+
+    if (historia.estado !== EstadoHistoria.RECHAZADA && historia.estado !== EstadoHistoria.EN_REVISION) {
+      throw new BadRequestException(
+        'Solo se pueden corregir historias que estén en revisión o hayan sido rechazadas.',
+      );
+    }
+
+    if (dto.historiaPropuesta) {
+      historia.historiaPropuesta = dto.historiaPropuesta.trim();
+    }
+    if (dto.mediaUrl !== undefined) {
+      historia.mediaUrl = dto.mediaUrl;
+    }
+
+    historia.estado = EstadoHistoria.EN_REVISION;
+    return this.solicitudHistoriaRepo.save(historia);
   }
 }

@@ -8,6 +8,7 @@ import {
   JoinColumn,
 } from 'typeorm';
 import { PerfilVendedorEntity } from './perfil-vendedor.entity';
+import { Expose } from 'class-transformer';
 
 export enum TipoItem {
   PERECIBLE = 'PERECIBLE',
@@ -54,8 +55,27 @@ export class ProductoEntity {
   @Column({ type: 'text' })
   descripcion: string;
 
-  @Column({ type: 'numeric', precision: 10, scale: 2 })
+  @Column({
+    type: 'numeric',
+    precision: 10,
+    scale: 2,
+    transformer: {
+      to: (value: number) => value,
+      from: (value: string | number) => (value !== null && value !== undefined ? Number(value) : 0),
+    },
+  })
   precio: number;
+
+  // Tarifa de IVA Ecuador: 0 (alimentos en estado natural) o 15 (tarifa general)
+  @Column({ name: 'tarifa_iva', type: 'int', default: 15})
+  tarifaIva: number;
+
+  @Expose()
+  get precioConIva(): number {
+    const base = Number(this.precio || 0);
+    const tasa = Number(this.tarifaIva ?? 15) / 100;
+    return Number((base * (1+tasa)).toFixed(2));
+  }
 
   @Column({ name: 'imagen_url', type: 'text', nullable: true })
   imagenUrl: string;

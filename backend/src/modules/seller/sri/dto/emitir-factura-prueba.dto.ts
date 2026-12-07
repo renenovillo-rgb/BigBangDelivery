@@ -12,6 +12,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IsIdentificacionEcuador } from '../../validators/ecuador-id.validator';
+
 
 export class ItemFacturaDto {
   @IsString()
@@ -51,6 +53,9 @@ export class EmitirFacturaPruebaDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(20)
+  @IsIdentificacionEcuador('clienteTipoIdentificacion', {
+    message: 'La identificación del cliente no coincide con el tipo seleccionado o su dígito verificador es inválido.',
+  })
   clienteIdentificacion: string;
 
   @IsString()

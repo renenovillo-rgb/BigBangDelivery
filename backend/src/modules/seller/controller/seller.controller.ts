@@ -19,6 +19,7 @@ import { CreateStoryRequestDto } from '../dto/create-story-request.dto';
 import { CreateProductDto } from '../dto/create-product.dto';
 import { CreateProfileRequestDto } from '../dto/create-profile-request.dto';
 import { SellerService } from '../service/seller.service';
+import { UpdateStoryRequestDto } from '../dto/update-story-request.dto';
 
 
 @Controller('vendedor')
@@ -80,5 +81,14 @@ export class SellerController {
   @Post('historias')
   createHistoria(@Req() req: any, @Body() dto: CreateStoryRequestDto) {
     return this.sellerService.createHistoria(this.extractUserId(req), dto);
+  }
+
+  @Put('historias/:id')
+  updateHistoria(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateStoryRequestDto,
+  ) {
+    return this.sellerService.updateHistoria(this.extractUserId(req), id, dto);
   }
 }
