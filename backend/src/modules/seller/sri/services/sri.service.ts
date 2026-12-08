@@ -83,6 +83,17 @@ export class SriService {
       datosFactura: dto,
     });
 
+    // Regla normativa SRI Ecuador: Consumidor Final (07) solo permitido hasta USD 50.00
+    if (
+      (dto.clienteTipoIdentificacion === '07' ||
+        dto.clienteIdentificacion === '9999999999999') &&
+      Number(resultadoXml.importeTotal) > 50
+    ) {
+      throw new BadRequestException(
+        'Por normativa del SRI Ecuador, no se puede emitir una factura a Consumidor Final (9999999999999) cuando el total supera los $50.00. Solicite Cédula, RUC o Pasaporte del comprador.',
+      );
+    }
+
     // Flujo 1: Modo Simulación (sin archivo .p12)
     if (modoSimulacion) {
       const facturaSimulada = this.facturaRepo.create({

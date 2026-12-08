@@ -12,6 +12,7 @@ import {
   IsDateString,
   IsInt,
   ValidateIf,
+  IsIn,
 } from 'class-validator';
 import { TipoItem, ModalidadServicio } from '../entities/product.entity';
 
@@ -30,6 +31,13 @@ export class CreateProductDto {
   @IsPositive({ message: 'El precio debe ser mayor a 0.' })
   @Max(999999.99)
   precio: number;
+
+  @IsOptional()
+  @IsInt({ message: 'La tarifa de IVA debe ser un número entero (0 o 15).' })
+  @IsIn([0, 15], {
+    message: 'La tarifa de IVA solo puede ser 0 (bienes exentos Art. 55 LRTI) o 15.',
+  })
+  tarifaIva?: number;
 
   @IsOptional()
   @IsString()
