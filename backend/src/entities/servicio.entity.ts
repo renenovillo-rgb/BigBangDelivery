@@ -1,4 +1,5 @@
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn } from 'typeorm';
+import { ColumnNumericTransformer } from '../common/transformers/numeric.transformer';
 
 @Entity('servicios')
 export class Servicio {
@@ -17,7 +18,7 @@ export class Servicio {
   @Column('text')
   descripcion: string;
 
-  @Column('decimal')
+  @Column({ type: 'decimal', transformer: new ColumnNumericTransformer() })
   precioReferencial: number;
 
   @Column()

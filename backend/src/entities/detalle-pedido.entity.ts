@@ -1,5 +1,6 @@
 import { Entity, PrimaryGeneratedColumn, Column, ManyToOne } from 'typeorm';
 import { Pedido } from './pedido.entity';
+import { ColumnNumericTransformer } from '../common/transformers/numeric.transformer';
 
 @Entity('detalle_pedidos')
 export class DetallePedido {
@@ -21,9 +22,9 @@ export class DetallePedido {
   @Column('int')
   cantidad: number;
 
-  @Column('decimal')
+  @Column({ type: 'decimal', transformer: new ColumnNumericTransformer() })
   precioUnitario: number;
 
-  @Column('decimal')
+  @Column({ type: 'decimal', transformer: new ColumnNumericTransformer() })
   subtotal: number;
 }

@@ -1,4 +1,18 @@
-import { Controller, Get, Patch, Post, Body, Param, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  DefaultValuePipe,
+  Get,
+  Param,
+  ParseIntPipe,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
 import { AdminPanelService } from './admin-panel.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -8,7 +22,21 @@ import { ModerarHistoriaDto } from './dto/moderar-historia.dto';
 import { CreateCategoriaDto, UpdateCategoriaDto } from './dto/categoria.dto';
 import { UpdateEstadoUsuarioDto } from './dto/update-estado-usuario.dto';
 
-@Controller('api/admin')
+// Declarada localmente (no importada) para ser segura con isolatedModules + emitDecoratorMetadata.
+interface AuthenticatedRequest {
+  user?: { id?: string };
+}
+
+function adminIdDe(req: AuthenticatedRequest): string {
+  const id = req.user?.id;
+  if (typeof id !== 'string' || id.length === 0) {
+    // Falla cerrado: nunca ejecutar acciones administrativas sin identidad conocida.
+    throw new UnauthorizedException('No se pudo determinar la identidad del administrador');
+  }
+  return id;
+}
+
+@Controller('admin')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('administrador')
 export class AdminPanelController {
@@ -20,57 +48,96 @@ export class AdminPanelController {
   }
 
   @Get('stores')
-  getTiendas() {
-    return this.adminService.getTiendas();
+  getTiendas(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit: number,
+  ) {
+    return this.adminService.getTiendas(page, limit);
   }
 
   @Patch('stores/:id/status')
-  updateEstadoTienda(@Param('id') id: string, @Body() dto: UpdateEstadoTiendaDto) {
-    return this.adminService.updateEstadoTienda(id, dto.estado);
+  updateEstadoTienda(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateEstadoTiendaDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.adminService.updateEstadoTienda(id, dto.estado, adminIdDe(req));
   }
 
   @Get('stories')
-  getHistorias() {
-    return this.adminService.getHistorias();
+  getHistorias(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit: number,
+  ) {
+    return this.adminService.getHistorias(page, limit);
   }
 
   @Patch('stories/:id/moderate')
-  moderarHistoria(@Param('id') id: string, @Body() dto: ModerarHistoriaDto) {
-    return this.adminService.moderarHistoria(id, dto.estado, dto.observacionesAdmin);
+  moderarHistoria(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ModerarHistoriaDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.adminService.moderarHistoria(id, dto.estado, dto.observacionesAdmin, adminIdDe(req));
   }
 
   @Get('categories')
-  getCategorias() {
-    return this.adminService.getCategorias();
+  getCategorias(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit: number,
+  ) {
+    return this.adminService.getCategorias(page, limit);
   }
 
   @Post('categories')
-  crearCategoria(@Body() dto: CreateCategoriaDto) {
-    return this.adminService.crearCategoria(dto);
+  crearCategoria(@Body() dto: CreateCategoriaDto, @Req() req: AuthenticatedRequest) {
+    return this.adminService.crearCategoria(dto, adminIdDe(req));
   }
 
   @Patch('categories/:id')
-  updateCategoria(@Param('id') id: string, @Body() dto: UpdateCategoriaDto) {
-    return this.adminService.updateCategoria(id, dto);
+  updateCategoria(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateCategoriaDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.adminService.updateCategoria(id, dto, adminIdDe(req));
   }
 
   @Get('users')
-  getUsuarios() {
-    return this.adminService.getUsuarios();
+  getUsuarios(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit: number,
+  ) {
+    return this.adminService.getUsuarios(page, limit);
   }
 
   @Patch('users/:id/status')
-  updateEstadoUsuario(@Param('id') id: string, @Body() dto: UpdateEstadoUsuarioDto) {
-    return this.adminService.updateEstadoUsuario(id, dto.estado);
+  updateEstadoUsuario(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateEstadoUsuarioDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.adminService.updateEstadoUsuario(id, dto.estado, adminIdDe(req));
   }
 
   @Get('orders')
-  getPedidos() {
-    return this.adminService.getPedidos();
+  getPedidos(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit: number,
+  ) {
+    return this.adminService.getPedidos(page, limit);
+  }
+
+  @Patch('orders/:id/cancel')
+  cancelarPedido(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedRequest) {
+    return this.adminService.cancelarPedido(id, adminIdDe(req));
   }
 
   @Get('subscriptions')
-  getSuscripciones() {
-    return this.adminService.getSuscripciones();
+  getSuscripciones(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit: number,
+  ) {
+    return this.adminService.getSuscripciones(page, limit);
   }
 }

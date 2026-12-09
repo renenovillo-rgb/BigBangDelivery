@@ -1,5 +1,11 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToOne, JoinColumn } from 'typeorm';
-import { Producto } from './producto.entity';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  OneToOne,
+  JoinColumn,
+} from 'typeorm';
+import { ProductoEntity } from '../modules/seller/entities/product.entity';
 
 @Entity('producto_detalles')
 export class ProductoDetalle {
@@ -9,9 +15,9 @@ export class ProductoDetalle {
   @Column()
   productoId: string;
 
-  @OneToOne(() => Producto)
+  @OneToOne(() => ProductoEntity, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'productoId' })
-  producto: Producto;
+  producto: ProductoEntity;
 
   @Column({ nullable: true })
   marca: string;
@@ -25,9 +31,9 @@ export class ProductoDetalle {
   @Column({ nullable: true })
   peso: string;
 
-  @Column('jsonb', { nullable: true })
+  @Column({ type: 'jsonb', nullable: true })
   caracteristicasAdicionales: Record<string, string>;
 
-  @Column('text', { nullable: true })
+  @Column({ type: 'text', nullable: true })
   especificacionesTecnicas: string;
 }

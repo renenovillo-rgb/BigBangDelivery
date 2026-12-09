@@ -49,6 +49,7 @@ export class AuthService {
       rol: dto.rol,
       estado: 'activo',
       direccionPrincipal: dto.direccionPrincipal || '',
+      fechaConsentimientoLopdp: new Date(),
     });
 
     await this.userRepository.save(nuevoUsuario);

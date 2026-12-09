@@ -49,6 +49,9 @@ export class User {
   @Column({ name: 'direccion_principal', nullable: true })
   direccionPrincipal?: string;
 
+  @Column({ name: 'fecha_consentimiento_lopdp', type: 'timestamp', nullable: true })
+  fechaConsentimientoLopdp?: Date;
+
   @CreateDateColumn({ name: 'fecha_creacion' })
   fechaCreacion: Date;
 
