@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { adminService } from '../../services/admin.service';
 import type { SolicitudHistoriaProducto, EstadoHistoria } from '../../types';
 import { Check, X } from 'lucide-react';
@@ -7,6 +7,11 @@ const ProductStoriesModerationPage: React.FC = () => {
   const [historias, setHistorias] = useState<SolicitudHistoriaProducto[]>([]);
   const [selected, setSelected] = useState<SolicitudHistoriaProducto | null>(null);
   const [obs, setObs] = useState('');
+
+  const cerrarModal = useCallback(() => {
+    setSelected(null);
+    setObs('');
+  }, []);
 
   const reloadHistorias = async () => {
     try {
@@ -40,12 +45,28 @@ const ProductStoriesModerationPage: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    if (!selected) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') cerrarModal();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [selected, cerrarModal]);
+
   const handleModerar = async (estado: EstadoHistoria) => {
     if (!selected) return;
-    await adminService.moderarHistoria(selected.id, estado, obs);
-    setSelected(null);
-    setObs('');
-    await reloadHistorias();
+    try {
+      await adminService.moderarHistoria(selected.id, estado, obs);
+      cerrarModal();
+      await reloadHistorias();
+    } catch (e) {
+      console.error(e);
+    }
   };
 
   return (
@@ -53,7 +74,7 @@ const ProductStoriesModerationPage: React.FC = () => {
       <div>
         <h1 className="text-3xl font-bold text-[#4A6B4E] tracking-tight">Moderación de Historias</h1>
         <p className="text-[#4A6B4E]/60 mt-1">
-          Revisa el contenido narrativo enviado por los vendedores[cite: 29].
+          Revisa el contenido narrativo enviado por los vendedores.
         </p>
       </div>
 
@@ -107,7 +128,14 @@ const ProductStoriesModerationPage: React.FC = () => {
 
       {/* Modal de Moderación */}
       {selected && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+        <div
+          className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 z-50"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) cerrarModal();
+          }}
+        >
           <div className="bg-white rounded-[24px] p-8 max-w-lg w-full space-y-6 shadow-xl border border-[#D9E7D6]">
             <div>
               <span className="text-xs font-mono font-bold text-[#4A6B4E]/50">
@@ -138,14 +166,14 @@ const ProductStoriesModerationPage: React.FC = () => {
             <div className="flex gap-4">
               <button
                 type="button"
-                onClick={() => handleModerar('PUBLICADA')}
+                onClick={() => void handleModerar('PUBLICADA')}
                 className="flex-1 flex items-center justify-center gap-2 py-3 bg-[#4A6B4E] text-white font-bold rounded-xl hover:bg-[#3B573E] transition-colors"
               >
                 <Check size={18} /> Aprobar y Publicar
               </button>
               <button
                 type="button"
-                onClick={() => handleModerar('RECHAZADA')}
+                onClick={() => void handleModerar('RECHAZADA')}
                 className="flex-1 flex items-center justify-center gap-2 py-3 bg-[#A53B2B] text-white font-bold rounded-xl hover:bg-[#852E21] transition-colors"
               >
                 <X size={18} /> Rechazar
@@ -154,7 +182,7 @@ const ProductStoriesModerationPage: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setSelected(null)}
+              onClick={cerrarModal}
               className="w-full text-center text-xs text-[#4A6B4E]/60 underline hover:text-[#4A6B4E]"
             >
               Cancelar

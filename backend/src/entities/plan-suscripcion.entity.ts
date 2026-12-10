@@ -1,4 +1,5 @@
 import { Entity, PrimaryGeneratedColumn, Column } from 'typeorm';
+import { ColumnNumericTransformer } from '../common/transformers/numeric.transformer';
 
 @Entity('planes_suscripcion')
 export class PlanSuscripcion {
@@ -8,7 +9,7 @@ export class PlanSuscripcion {
   @Column()
   nombre: string;
 
-  @Column('decimal')
+  @Column({ type: 'decimal', transformer: new ColumnNumericTransformer() })
   precioMensual: number;
 
   @Column('int')
@@ -17,7 +18,7 @@ export class PlanSuscripcion {
   @Column('int')
   limiteProductos: number;
 
-  @Column('decimal')
+  @Column({ type: 'decimal', transformer: new ColumnNumericTransformer() })
   comisionPorcentaje: number;
 
   @Column({ default: true })

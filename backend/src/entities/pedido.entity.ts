@@ -9,6 +9,7 @@ import {
 } from 'typeorm';
 import { Tienda } from './tienda.entity';
 import { User } from '../modules/users/entities/user.entity';
+import { ColumnNumericTransformer } from '../common/transformers/numeric.transformer';
 
 export type EstadoPedido = 'PENDIENTE' | 'CONFIRMADO' | 'EN_PREPARACION' | 'LISTO' | 'COMPLETADO' | 'CANCELADO';
 export type EstadoPago = 'pendiente' | 'pagado' | 'rechazado' | 'reembolsado';
@@ -50,19 +51,19 @@ export class Pedido {
   @Column({ name: 'direccion_entrega' })
   direccionEntrega: string;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2 })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: new ColumnNumericTransformer() })
   subtotal: number;
 
-  @Column({ name: 'monto_iva', type: 'decimal', precision: 10, scale: 2 })
+  @Column({ name: 'monto_iva', type: 'decimal', precision: 10, scale: 2, transformer: new ColumnNumericTransformer() })
   montoIva: number;
 
-  @Column({ name: 'costo_envio', type: 'decimal', precision: 10, scale: 2 })
+  @Column({ name: 'costo_envio', type: 'decimal', precision: 10, scale: 2, transformer: new ColumnNumericTransformer() })
   costoEnvio: number;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2 })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: new ColumnNumericTransformer() })
   descuento: number;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2 })
+  @Column({ type: 'decimal', precision: 10, scale: 2, transformer: new ColumnNumericTransformer() })
   total: number;
 
   @Column({ name: 'medio_pago' })

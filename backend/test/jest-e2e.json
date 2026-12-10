@@ -3,7 +3,31 @@
   "rootDir": ".",
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
+  "extensionsToTreatAsEsm": [".ts"],
+  "moduleNameMapper": {
+    "^(\\.{1,2}/.*)\\.js$": "$1"
+  },
   "transform": {
-    "^.+\\.(t|j)s$": "ts-jest"
+    "^.+\\.ts$": [
+      "ts-jest",
+      {
+        "useESM": true,
+        "tsconfig": {
+          "rootDir": ".",
+          "module": "ESNext",
+          "moduleResolution": "bundler",
+          "target": "ES2023",
+          "esModuleInterop": true,
+          "allowSyntheticDefaultImports": true,
+          "experimentalDecorators": true,
+          "emitDecoratorMetadata": true,
+          "isolatedModules": true,
+          "skipLibCheck": true,
+          "strict": true,
+          "strictPropertyInitialization": false,
+          "sourceMap": true
+        }
+      }
+    ]
   }
 }
