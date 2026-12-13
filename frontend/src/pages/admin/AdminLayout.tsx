@@ -1,72 +1,308 @@
-import React from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
-import { LayoutDashboard, Store, BookOpen, Layers, Users, ShoppingCart, CreditCard, LogOut } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import {
+  Bell,
+  ClipboardCheck,
+  CreditCard,
+  LayoutDashboard,
+  Layers,
+  Menu,
+  Receipt,
+  ShieldCheck,
+  Store,
+  Users,
+  X,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+import { adminService } from '../../services/admin.service';
+import type { AdminOutletContext } from './components/context';
+import { isPendingStory } from './components/labels';
+import { Avatar } from './components/parts';
+import { BrandInline, Container } from './components/ui';
+import { normalizeEstado } from './components/utils';
 
-const AdminLayout: React.FC = () => {
-  const menuItems = [
-    { name: 'Dashboard', path: '/admin/dashboard', icon: <LayoutDashboard size={20} /> },
-    { name: 'Tiendas', path: '/admin/stores', icon: <Store size={20} /> },
-    { name: 'Historias', path: '/admin/stories', icon: <BookOpen size={20} /> },
-    { name: 'Categorías', path: '/admin/categories', icon: <Layers size={20} /> },
-    { name: 'Usuarios', path: '/admin/users', icon: <Users size={20} /> },
-    { name: 'Pedidos', path: '/admin/orders', icon: <ShoppingCart size={20} /> },
-    { name: 'Suscripciones', path: '/admin/subscriptions', icon: <CreditCard size={20} /> },
-  ];
+interface NavItem {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  badge?: number;
+}
+
+const isDesktop = (): boolean =>
+  typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches;
+
+const SECTION_TITLES: Record<string, string> = {
+  dashboard: 'Resumen',
+  approvals: 'Aprobaciones',
+  stores: 'Tiendas',
+  orders: 'Pedidos',
+  users: 'Usuarios',
+  categories: 'Categorías',
+  subscriptions: 'Suscripciones',
+  stories: 'Historias',
+};
+
+export const AdminLayout = () => {
+  const { pathname } = useLocation();
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(isDesktop);
+  const [pendingCount, setPendingCount] = useState<number>(0);
+
+  const segments = pathname.split('/').filter(Boolean);
+  const section = segments[1] ?? 'dashboard';
+  const hasDetailSegment = section === 'stores' && Boolean(segments[2]);
+
+  const refreshPendingCount = useCallback(async () => {
+    try {
+      const [tiendas, historias] = await Promise.all([
+        adminService.getTiendas(),
+        adminService.getHistorias(),
+      ]);
+      const tiendasPendientes = tiendas.filter(
+        (tienda) => normalizeEstado(tienda.estado) === 'pendiente',
+      ).length;
+      const historiasPendientes = historias.filter((historia) =>
+        isPendingStory(historia.estado),
+      ).length;
+      setPendingCount(tiendasPendientes + historiasPendientes);
+    } catch {
+      // Mantiene el contador anterior si falla la consulta de fondo
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const syncPending = async () => {
+      try {
+        const [tiendas, historias] = await Promise.all([
+          adminService.getTiendas(),
+          adminService.getHistorias(),
+        ]);
+        if (cancelled) return;
+        const tiendasPendientes = tiendas.filter(
+          (tienda) => normalizeEstado(tienda.estado) === 'pendiente',
+        ).length;
+        const historiasPendientes = historias.filter((historia) =>
+          isPendingStory(historia.estado),
+        ).length;
+        setPendingCount(tiendasPendientes + historiasPendientes);
+      } catch {
+        // Mantiene el contador anterior si falla la consulta de fondo
+      }
+    };
+    void syncPending();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isDesktop()) setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sidebarOpen]);
+
+  const closeOnMobile = () => {
+    if (!isDesktop()) setSidebarOpen(false);
+  };
+
+  const groups: { title: string; items: NavItem[] }[] = useMemo(
+    () => [
+      {
+        title: 'Principal',
+        items: [
+          { to: '/admin/dashboard', label: 'Resumen', icon: LayoutDashboard },
+          {
+            to: '/admin/approvals',
+            label: 'Aprobaciones',
+            icon: ClipboardCheck,
+            badge: pendingCount,
+          },
+        ],
+      },
+      {
+        title: 'Gestión',
+        items: [
+          { to: '/admin/stores', label: 'Tiendas', icon: Store },
+          { to: '/admin/orders', label: 'Pedidos', icon: Receipt },
+          { to: '/admin/users', label: 'Usuarios', icon: Users },
+        ],
+      },
+      {
+        title: 'Plataforma',
+        items: [
+          { to: '/admin/categories', label: 'Categorías', icon: Layers },
+          { to: '/admin/subscriptions', label: 'Suscripciones', icon: CreditCard },
+        ],
+      },
+    ],
+    [pendingCount],
+  );
+
+  const outletContext = useMemo<AdminOutletContext>(
+    () => ({ pendingCount, refreshPendingCount }),
+    [pendingCount, refreshPendingCount],
+  );
 
   return (
-    <div className="flex min-h-screen bg-[#F7F5EC] font-sans text-[#2D3436]">
-      {/* Sidebar */}
-      <aside className="w-64 bg-[#FFFFFF] border-r border-[#D9E7D6] flex flex-col">
-        <div className="p-6">
-          <h1 className="text-2xl font-bold text-[#4A6B4E] tracking-tight">BigBan Admin</h1>
-          <p className="text-xs text-[#4A6B4E]/60 uppercase tracking-widest mt-1">Panel de Control</p>
+    <div className="flex min-h-screen bg-[#F7F5EC]">
+      {sidebarOpen && (
+        <div
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+          className="fixed inset-0 z-30 bg-[#2F3A2F]/45 backdrop-blur-[2px] lg:hidden"
+        />
+      )}
+
+      <aside
+        inert={!sidebarOpen}
+        aria-label="Menú del administrador"
+        className={`fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] flex-col bg-[#FFFFFF] shadow-2xl transition-transform duration-300 lg:sticky lg:top-0 lg:z-20 lg:h-screen lg:max-w-none lg:shrink-0 lg:self-start lg:shadow-none lg:ring-1 lg:ring-black/5 ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:hidden'
+        }`}
+      >
+        <div className="flex items-center justify-between px-5 pb-3 pt-5">
+          <BrandInline subtitle="Administración" />
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Cerrar menú"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#F7F5EC] text-[#2F3A2F] transition active:scale-90"
+          >
+            <X className="h-5 w-5" />
+          </button>
         </div>
-        
-        <nav className="flex-1 px-4 space-y-1">
-          {menuItems.map((item) => (
-            <NavLink
-              key={item.path}
-              to={item.path}
-              className={({ isActive }) => `
-                flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200
-                ${isActive 
-                  ? 'bg-[#4A6B4E] text-[#FFFFFF] shadow-md' 
-                  : 'text-[#4A6B4E] hover:bg-[#D9E7D6]/50'}
-              `}
-            >
-              {item.icon}
-              <span className="font-medium">{item.name}</span>
-            </NavLink>
+
+        <div className="mx-4 mb-2 flex items-center gap-3 rounded-2xl bg-[#F7F5EC] p-3">
+          <Avatar name="Administrador" />
+          <div className="min-w-0">
+            <p className="truncate text-sm font-bold text-[#2F3A2F]">Administrador General</p>
+            <p className="flex items-center gap-1.5 text-xs text-[#6B7A6B]">
+              <ShieldCheck className="h-3.5 w-3.5" /> Acceso total
+            </p>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-5 overflow-y-auto px-4 py-3">
+          {groups.map((group) => (
+            <div key={group.title}>
+              <p className="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-[#6B7A6B]">
+                {group.title}
+              </p>
+              <div className="space-y-1">
+                {group.items.map(({ to, label, icon: Icon, badge }) => (
+                  <NavLink
+                    key={to}
+                    to={to}
+                    onClick={closeOnMobile}
+                    className={({ isActive }) =>
+                      `flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-sm font-semibold transition ${
+                        isActive
+                          ? 'bg-[#4A6B4E] text-[#F7F5EC]'
+                          : 'text-[#2F3A2F] hover:bg-[#D9E7D6]/60'
+                      }`
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        <span
+                          className={`flex h-8 w-8 items-center justify-center rounded-xl ${
+                            isActive ? 'bg-white/20' : 'bg-[#D9E7D6] text-[#4A6B4E]'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4" />
+                        </span>
+                        <span className="flex-1">{label}</span>
+                        {badge !== undefined && badge > 0 && (
+                          <span
+                            className={`flex h-5 min-w-[1.25rem] items-center justify-center rounded-full px-1.5 text-[11px] font-bold ${
+                              isActive
+                                ? 'bg-[#F7F5EC] text-[#4A6B4E]'
+                                : 'bg-[#B4533C] text-white'
+                            }`}
+                          >
+                            {badge}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </NavLink>
+                ))}
+              </div>
+            </div>
           ))}
         </nav>
 
-        <div className="p-4 border-t border-[#D9E7D6]">
-          <button className="flex items-center gap-3 px-4 py-3 w-full text-[#A53B2B] hover:bg-[#FCE8E6] rounded-xl transition-colors">
-            <LogOut size={20} />
-            <span className="font-medium">Cerrar Sesión</span>
-          </button>
+        <div className="border-t border-[#2F3A2F]/10 p-4">
+          <Link
+            to="/comprador"
+            onClick={closeOnMobile}
+            className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-sm font-semibold text-[#2F3A2F] transition hover:bg-[#D9E7D6]/60"
+          >
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#D9E7D6] text-[#4A6B4E]">
+              <Store className="h-4 w-4" />
+            </span>
+            Ver como comprador
+          </Link>
         </div>
       </aside>
 
-      {/* Main Content */}
-      <main className="flex-1 flex flex-col">
-        <header className="h-16 bg-[#FFFFFF] border-b border-[#D9E7D6] flex items-center justify-between px-8">
-          <h2 className="text-[#4A6B4E] font-semibold text-lg italic">"Naturaleza, Comunidad y Comercio"</h2>
-          <div className="flex items-center gap-3">
-            <div className="text-right">
-              <p className="text-sm font-bold text-[#4A6B4E]">Admin Leo</p>
-              <p className="text-xs text-[#4A6B4E]/60">Líder Técnico</p>
+      <div className="min-w-0 flex-1 pb-16">
+        <header className="sticky top-0 z-20 bg-[#2F3A2F] shadow-md shadow-[#2F3A2F]/20">
+          <Container className="flex items-center gap-3 py-3 md:py-4">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((open) => !open)}
+              aria-label={sidebarOpen ? 'Cerrar menú' : 'Abrir menú'}
+              aria-expanded={sidebarOpen}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#F7F5EC]/15 transition active:scale-90"
+            >
+              <Menu className="h-5 w-5 text-[#F7F5EC]" />
+            </button>
+
+            <div className={`hidden md:block ${sidebarOpen ? 'lg:hidden' : ''}`}>
+              <BrandInline onDark subtitle="Administración" />
             </div>
-            <div className="w-10 h-10 rounded-full bg-[#D9E7D6] border-2 border-[#4A6B4E]/20 flex items-center justify-center text-[#4A6B4E] font-bold">
-              L
-            </div>
-          </div>
+
+            <h1 className="min-w-0 truncate text-base font-bold text-[#F7F5EC] md:hidden lg:block lg:text-lg">
+              {hasDetailSegment ? 'Detalle de tienda' : SECTION_TITLES[section] ?? 'Administración'}
+            </h1>
+
+            <span className="ml-auto hidden items-center gap-1.5 rounded-full bg-[#F7F5EC]/15 px-3 py-1.5 text-xs font-semibold text-[#F7F5EC] sm:flex">
+              <ShieldCheck className="h-4 w-4" /> Administrador
+            </span>
+
+            <Link
+              to="/admin/approvals"
+              aria-label={
+                pendingCount > 0 ? `${pendingCount} aprobaciones pendientes` : 'Aprobaciones'
+              }
+              className="relative ml-auto flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#F7F5EC]/15 transition hover:bg-[#F7F5EC]/25 sm:ml-0"
+            >
+              <Bell className="h-5 w-5 text-[#F7F5EC]" />
+              {pendingCount > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-[1.25rem] items-center justify-center rounded-full bg-[#F7F5EC] px-1 text-[11px] font-bold text-[#4A6B4E]">
+                  {pendingCount}
+                </span>
+              )}
+            </Link>
+          </Container>
         </header>
-        
-        <div className="p-8 overflow-auto">
-          <Outlet />
-        </div>
-      </main>
+
+        <Container className="pt-5 sm:pt-8">
+          <Outlet context={outletContext} />
+        </Container>
+
+        <footer className="mt-12 border-t border-[#2F3A2F]/10 py-6 text-center text-xs text-[#2F3A2F]/50">
+          © Horizonte Sostenible · BigBangDelivery · Panel de administración
+        </footer>
+      </div>
     </div>
   );
 };
