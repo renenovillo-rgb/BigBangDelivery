@@ -1,168 +1,278 @@
-import React, { useEffect, useState } from 'react';
-import { adminService } from '../../services/admin.service';
-import type { Usuario, EstadoUsuario, RolUsuario } from '../../types';
-import { UserCheck, UserX } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Mail, Phone, RefreshCw, Search, Users, X } from 'lucide-react';
+import { adminService, type AdminUsuario } from '../../services/admin.service';
+import type { EstadoUsuario, RolUsuario } from '../../types';
+import { getUserRole, getUserStatus } from './components/labels';
+import { Avatar } from './components/parts';
+import {
+  Button,
+  Card,
+  Chip,
+  ConfirmModal,
+  EmptyState,
+  FeedbackBanner,
+  LoadingState,
+  PageHeading,
+  Pill,
+} from './components/ui';
+import { extractErrorMessage, inputCls, normalizeEstado, prettyStamp } from './components/utils';
 
-const ROLE_STYLES: Record<RolUsuario, string> = {
-  administrador: 'bg-[#4A6B4E] text-white',
-  vendedor: 'bg-[#D9E7D6] text-[#4A6B4E]',
-  comprador: 'bg-[#F7F5EC] text-[#4A6B4E] border border-[#D9E7D6]',
-};
+type RoleFilter = 'todos' | RolUsuario;
+type StatusFilter = 'todos' | EstadoUsuario;
 
-const UsersPage: React.FC = () => {
-  const [usuarios, setUsuarios] = useState<Usuario[]>([]);
-  const [loading, setLoading] = useState(true);
+const ROLE_FILTERS: { id: RoleFilter; label: string }[] = [
+  { id: 'todos', label: 'Todos los roles' },
+  { id: 'comprador', label: 'Compradores' },
+  { id: 'vendedor', label: 'Vendedores' },
+  { id: 'administrador', label: 'Administradores' },
+];
 
-  const reloadUsuarios = async () => {
+const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
+  { id: 'todos', label: 'Todos los estados' },
+  { id: 'activo', label: 'Activos' },
+  { id: 'pendiente', label: 'Pendientes' },
+  { id: 'suspendido', label: 'Suspendidos' },
+  { id: 'inactivo', label: 'Inactivos' },
+];
+
+export const UsersPage = () => {
+  const [usuarios, setUsuarios] = useState<AdminUsuario[]>([]);
+  const [roleFilter, setRoleFilter] = useState<RoleFilter>('todos');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('todos');
+  const [query, setQuery] = useState<string>('');
+  const [loading, setLoading] = useState<boolean>(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [toSuspend, setToSuspend] = useState<AdminUsuario | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(
+    null,
+  );
+
+  const reloadUsers = useCallback(async () => {
+    setLoading(true);
     try {
       const data = await adminService.getUsuarios();
       setUsuarios(data);
-    } catch (e) {
-      console.error(e);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: extractErrorMessage(err, 'No se pudo cargar el listado de usuarios.'),
+      });
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-
-    const loadInitial = async () => {
+    const init = async () => {
       try {
         const data = await adminService.getUsuarios();
+        if (!cancelled) setUsuarios(data);
+      } catch (err) {
         if (!cancelled) {
-          setUsuarios(data);
-        }
-      } catch (e) {
-        if (!cancelled) {
-          console.error(e);
+          setFeedback({
+            type: 'error',
+            message: extractErrorMessage(err, 'No se pudo cargar el listado de usuarios.'),
+          });
         }
       } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+        if (!cancelled) setLoading(false);
       }
     };
-
-    void loadInitial();
-
+    void init();
     return () => {
       cancelled = true;
     };
   }, []);
 
-  const handleUpdateStatus = async (id: string, estado: EstadoUsuario) => {
-    await adminService.updateEstadoUsuario(id, estado);
-    await reloadUsuarios();
+  const q = query.trim().toLowerCase();
+  const filteredUsers = useMemo(
+    () =>
+      usuarios
+        .filter((user) => roleFilter === 'todos' || normalizeEstado(user.rol) === roleFilter)
+        .filter((user) => statusFilter === 'todos' || normalizeEstado(user.estado) === statusFilter)
+        .filter((user) => {
+          if (!q) return true;
+          return `${user.nombres} ${user.apellidos} ${user.email} ${user.numeroCedula ?? ''}`
+            .toLowerCase()
+            .includes(q);
+        }),
+    [usuarios, roleFilter, statusFilter, q],
+  );
+
+  const handleUpdateStatus = async (user: AdminUsuario, estado: EstadoUsuario) => {
+    setBusyId(user.id);
+    setFeedback(null);
+    try {
+      const updated = await adminService.updateEstadoUsuario(user.id, estado);
+      setUsuarios((prev) => prev.map((item) => (item.id === user.id ? updated : item)));
+      setFeedback({
+        type: 'success',
+        message:
+          estado === 'activo'
+            ? `La cuenta de ${user.nombres} ${user.apellidos} ahora está activa.`
+            : `La cuenta de ${user.nombres} ${user.apellidos} fue suspendida.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: extractErrorMessage(err, 'No se pudo actualizar el estado del usuario.'),
+      });
+    } finally {
+      setBusyId(null);
+      setToSuspend(null);
+    }
   };
 
+  if (loading) {
+    return <LoadingState label="Cargando usuarios registrados…" />;
+  }
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold text-[#4A6B4E] tracking-tight">Gestión de Usuarios</h1>
-        <p className="text-[#4A6B4E]/60 mt-1">
-          Administra accesos y estados de todos los miembros de la plataforma.
-        </p>
+    <div className="space-y-5">
+      <PageHeading
+        title="Usuarios"
+        subtitle="Cuentas registradas en la plataforma. Activa o suspende el acceso según las políticas comunitarias."
+        action={
+          <Button variant="secondary" size="sm" onClick={() => void reloadUsers()}>
+            <RefreshCw className="h-4 w-4" /> Actualizar
+          </Button>
+        }
+      />
+
+      {feedback && (
+        <FeedbackBanner
+          type={feedback.type}
+          message={feedback.message}
+          onDismiss={() => setFeedback(null)}
+        />
+      )}
+
+      <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0 sm:pb-0">
+        {ROLE_FILTERS.map((item) => (
+          <Chip
+            key={item.id}
+            active={roleFilter === item.id}
+            onClick={() => setRoleFilter(item.id)}
+            count={
+              item.id === 'todos'
+                ? usuarios.length
+                : usuarios.filter((u) => normalizeEstado(u.rol) === item.id).length
+            }
+          >
+            {item.label}
+          </Chip>
+        ))}
       </div>
 
-      <div className="bg-white rounded-[24px] border border-[#D9E7D6] shadow-sm overflow-hidden">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="bg-[#F7F5EC] border-b border-[#D9E7D6]">
-              <th className="px-6 py-4 text-[#4A6B4E] font-bold text-sm uppercase tracking-wider">
-                Nombre / Email
-              </th>
-              <th className="px-6 py-4 text-[#4A6B4E] font-bold text-sm uppercase tracking-wider">
-                Identificación
-              </th>
-              <th className="px-6 py-4 text-[#4A6B4E] font-bold text-sm uppercase tracking-wider">
-                Rol
-              </th>
-              <th className="px-6 py-4 text-[#4A6B4E] font-bold text-sm uppercase tracking-wider">
-                Estado
-              </th>
-              <th className="px-6 py-4 text-[#4A6B4E] font-bold text-sm uppercase tracking-wider text-right">
-                Acciones
-              </th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#F7F5EC]">
-            {loading ? (
-              <tr>
-                <td colSpan={5} className="p-8 text-center text-[#4A6B4E]/50 italic">
-                  Cargando usuarios...
-                </td>
-              </tr>
-            ) : (
-              usuarios.map((user) => (
-                <tr key={user.id} className="hover:bg-[#F7F5EC]/30 transition-colors">
-                  <td className="px-6 py-5">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-[#D9E7D6] flex items-center justify-center text-[#4A6B4E] font-bold border border-[#4A6B4E]/10 uppercase">
-                        {user.nombres[0]}
-                        {user.apellidos[0]}
-                      </div>
-                      <div>
-                        <p className="font-bold text-[#4A6B4E]">
-                          {user.nombres} {user.apellidos}
-                        </p>
-                        <p className="text-xs text-[#4A6B4E]/60">{user.email}</p>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="px-6 py-5 text-sm text-[#4A6B4E]/70">{user.numeroCedula}</td>
-                  <td className="px-6 py-5">
-                    <span
-                      className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                        ROLE_STYLES[user.rol] ?? 'bg-[#F7F5EC] text-[#4A6B4E]'
-                      }`}
-                    >
-                      {user.rol}
-                    </span>
-                  </td>
-                  <td className="px-6 py-5">
-                    <span
-                      className={`px-4 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                        user.estado === 'activo'
-                          ? 'bg-[#E6F4EA] text-[#2E6F40]'
-                          : user.estado === 'suspendido'
-                            ? 'bg-[#FCE8E6] text-[#A53B2B]'
-                            : 'bg-[#FEF7E0] text-[#9A6B00]'
-                      }`}
-                    >
-                      {user.estado}
-                    </span>
-                  </td>
-                  <td className="px-6 py-5 text-right">
-                    <div className="flex justify-end gap-2">
-                      {user.estado !== 'activo' && (
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateStatus(user.id, 'activo')}
-                          className="p-2 text-[#2E6F40] hover:bg-[#E6F4EA] rounded-xl transition-colors"
-                          title="Activar"
-                        >
-                          <UserCheck size={20} />
-                        </button>
-                      )}
-                      {user.estado === 'activo' && (
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateStatus(user.id, 'suspendido')}
-                          className="p-2 text-[#A53B2B] hover:bg-[#FCE8E6] rounded-xl transition-colors"
-                          title="Suspender"
-                        >
-                          <UserX size={20} />
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+      <div className="flex flex-col gap-3 sm:flex-row">
+        <div className="flex flex-1 items-center gap-3 rounded-2xl bg-[#FFFFFF] px-4 py-3 ring-1 ring-[#2F3A2F]/10 focus-within:ring-2 focus-within:ring-[#4A6B4E] sm:max-w-md">
+          <Search className="h-5 w-5 shrink-0 text-[#7C9A7F]" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Busca por nombre o correo…"
+            aria-label="Buscar usuarios"
+            className={inputCls}
+          />
+          {query && (
+            <button type="button" onClick={() => setQuery('')} aria-label="Limpiar búsqueda">
+              <X className="h-4 w-4 text-[#2F3A2F]/50" />
+            </button>
+          )}
+        </div>
+
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+          aria-label="Filtrar por estado"
+          className="rounded-2xl bg-[#FFFFFF] px-4 py-3 text-[15px] text-[#2F3A2F] outline-none ring-1 ring-[#2F3A2F]/10 focus:ring-2 focus:ring-[#4A6B4E] sm:w-56"
+        >
+          {STATUS_FILTERS.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.label}
+            </option>
+          ))}
+        </select>
       </div>
+
+      {filteredUsers.length > 0 ? (
+        <div className="space-y-3">
+          {filteredUsers.map((user) => {
+            const roleMeta = getUserRole(user.rol);
+            const statusMeta = getUserStatus(user.estado);
+            const estadoNorm = normalizeEstado(user.estado);
+            const isAdmin = normalizeEstado(user.rol) === 'administrador';
+
+            return (
+              <Card
+                key={user.id}
+                className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:p-5"
+              >
+                <Avatar name={`${user.nombres} ${user.apellidos}`.trim()} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-bold text-[#2F3A2F]">
+                    {user.nombres} {user.apellidos}
+                  </p>
+                  <p className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-[#2F3A2F]/55">
+                    <span className="flex items-center gap-1">
+                      <Mail className="h-3.5 w-3.5" /> {user.email}
+                    </span>
+                    {user.telefono && (
+                      <span className="flex items-center gap-1">
+                        <Phone className="h-3.5 w-3.5" /> {user.telefono}
+                      </span>
+                    )}
+                    <span>Desde {prettyStamp(user.fechaCreacion)}</span>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Pill tone={roleMeta.tone}>{roleMeta.label}</Pill>
+                  <Pill tone={statusMeta.tone}>{statusMeta.label}</Pill>
+                </div>
+
+                {!isAdmin &&
+                  (estadoNorm === 'activo' ? (
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      disabled={busyId === user.id}
+                      onClick={() => setToSuspend(user)}
+                    >
+                      Suspender
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      disabled={busyId === user.id}
+                      onClick={() => void handleUpdateStatus(user, 'activo')}
+                    >
+                      {estadoNorm === 'pendiente' ? 'Activar' : 'Reactivar'}
+                    </Button>
+                  ))}
+              </Card>
+            );
+          })}
+        </div>
+      ) : (
+        <EmptyState
+          icon={Users}
+          title="No hay usuarios con estos filtros"
+          text="Prueba seleccionando otro rol, estado o término de búsqueda."
+        />
+      )}
+
+      {toSuspend && (
+        <ConfirmModal
+          title={`Suspender a ${toSuspend.nombres} ${toSuspend.apellidos}`}
+          text="El usuario no podrá iniciar sesión ni operar en la plataforma hasta que su cuenta sea reactivada."
+          confirmLabel="Sí, suspender"
+          busy={busyId === toSuspend.id}
+          onConfirm={() => handleUpdateStatus(toSuspend, 'suspendido')}
+          onClose={() => setToSuspend(null)}
+        />
+      )}
     </div>
   );
 };
