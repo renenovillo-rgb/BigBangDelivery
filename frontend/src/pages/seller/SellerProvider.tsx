@@ -16,7 +16,7 @@ const SELLER_ID = 'SEL-001';
 const STORE_ID = 'store-1';
 
 const hasAuthToken = () =>
-  Boolean(localStorage.getItem('access_token') ?? localStorage.getItem('token'));
+  Boolean(localStorage.getItem('tokenAcceso') ?? localStorage.getItem('access_token') ?? localStorage.getItem('token'));
 
 const slug = (s: string) =>
   s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
