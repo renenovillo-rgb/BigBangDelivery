@@ -4,6 +4,7 @@ import type {
 } from '../../types';
 import { IVA, dateKey, daysFromNow, round2, stamp } from '../../components/utils';
 
+
 /* ------------------------------------------------------------------ */
 /*  Datos simulados del vendedor (se reemplazan al conectar la API)     */
 /* ------------------------------------------------------------------ */
@@ -71,6 +72,7 @@ export const INITIAL_PRODUCTS: Producto[] = [
     nombre: 'Miel Artesanal 500g',
     descripcion: 'Miel 100% natural de flores silvestres recolectada localmente.',
     precio: 10.0,
+    tarifaIva: 0,
     stock: 25,
     unidadMedida: 'frasco',
     tipo: 'PERECIBLE',
@@ -87,6 +89,7 @@ export const INITIAL_PRODUCTS: Producto[] = [
     nombre: 'Queso Andino Madurado',
     descripcion: 'Queso artesanal elaborado con leche fresca de granja.',
     precio: 15.5,
+    tarifaIva: 0,
     stock: 8,
     unidadMedida: 'kg',
     tipo: 'PERECIBLE',
@@ -103,6 +106,7 @@ export const INITIAL_PRODUCTS: Producto[] = [
     nombre: 'Asesoría en Huertos Urbanos',
     descripcion: 'Mantenimiento e instalación de cultivos orgánicos en casa.',
     precio: 25.0,
+    tarifaIva: 15,
     tipo: 'SERVICIO',
     estado: 'PENDIENTE_REVISION',
     duracionServicio: '2 horas',
@@ -118,6 +122,7 @@ export const INITIAL_PRODUCTS: Producto[] = [
     nombre: 'Lechuga hidropónica',
     descripcion: 'Lechuga crespa cosechada el mismo día, cultivada sin pesticidas.',
     precio: 1.2,
+    tarifaIva: 0,
     stock: 3,
     unidadMedida: 'unidad',
     tipo: 'PERECIBLE',
@@ -134,6 +139,7 @@ export const INITIAL_PRODUCTS: Producto[] = [
     nombre: 'Mermelada de mora 250g',
     descripcion: 'Mermelada casera de mora de castilla, sin conservantes.',
     precio: 4.5,
+    tarifaIva: 0,
     stock: 40,
     unidadMedida: 'frasco',
     tipo: 'NO_PERECIBLE',
@@ -148,6 +154,7 @@ export const INITIAL_PRODUCTS: Producto[] = [
     nombre: 'Canasta de hortalizas',
     descripcion: 'Selección semanal de hortalizas de temporada.',
     precio: 12.0,
+    tarifaIva: 0,
     stock: 10,
     unidadMedida: 'canasta',
     tipo: 'PERECIBLE',
@@ -162,6 +169,7 @@ export interface ProductForm {
   nombre: string;
   descripcion: string;
   precio: number;
+  tarifaIva: 0 | 15,
   categoriaNombre: string;
   tipo: TipoItem;
   unidadMedida: string;
@@ -178,6 +186,7 @@ export const EMPTY_PRODUCT_FORM: ProductForm = {
   nombre: '',
   descripcion: '',
   precio: 0,
+  tarifaIva: 15,
   categoriaNombre: '',
   tipo: 'NO_PERECIBLE',
   unidadMedida: 'unidad',

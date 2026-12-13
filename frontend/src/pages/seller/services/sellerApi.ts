@@ -1,0 +1,183 @@
+import { extractNestErrorMessage } from '../../utils/nestError';
+import type {
+  ModalidadServicio,
+  PerfilVendedor,
+  Producto,
+  SolicitudActualizacionPerfil,
+  SolicitudHistoriaProducto,
+  TarifaIva,
+  TipoItem,
+} from '../../../types';
+
+const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:3000';
+
+export interface ProductPayload {
+  nombre: string;
+  descripcion: string;
+  precio: number;
+  tarifaIva?: TarifaIva;
+  categoriaId?: string;
+  categoriaNombre?: string;
+  tipo: TipoItem;
+  stock?: number;
+  unidadMedida?: string;
+  fechaCaducidad?: string;
+  condicionesAlmacenamiento?: string;
+  duracionServicio?: string;
+  modalidadServicio?: ModalidadServicio;
+  cuposDiarios?: number;
+  imagenUrl?: string;
+}
+
+export interface CreateStoryPayload {
+  productoId: string;
+  historiaPropuesta: string;
+  mediaUrl?: string;
+}
+
+export interface UpdateStoryPayload {
+  historiaPropuesta?: string;
+  mediaUrl?: string;
+}
+
+export interface CreateProfileChangePayload {
+  campoAModificar: SolicitudActualizacionPerfil['campoAModificar'];
+  nuevoValor: string;
+  justificacion: string;
+}
+
+/** Solo conserva URLs http/https válidas; devuelve undefined si está vacía o es Base64. */
+function sanitizeHttpUrl(url?: string): string | undefined {
+  const clean = url?.trim();
+  if (!clean) return undefined;
+  return /^https?:\/\//i.test(clean) ? clean : undefined;
+}
+
+/** Filtra estrictamente las propiedades aceptadas por CreateProductDto / UpdateProductDto. */
+function sanitizeProductPayload(dto: Partial<ProductPayload>): Partial<ProductPayload> {
+  const clean: Partial<ProductPayload> = {};
+  if (dto.nombre !== undefined) clean.nombre = dto.nombre.trim();
+  if (dto.descripcion !== undefined) clean.descripcion = dto.descripcion.trim();
+  if (dto.precio !== undefined) clean.precio = Number(dto.precio);
+  if (dto.tarifaIva !== undefined) clean.tarifaIva = dto.tarifaIva;
+  if (dto.categoriaId?.trim()) clean.categoriaId = dto.categoriaId.trim();
+  if (dto.categoriaNombre?.trim()) clean.categoriaNombre = dto.categoriaNombre.trim();
+  if (dto.tipo !== undefined) clean.tipo = dto.tipo;
+
+  if (dto.tipo !== 'SERVICIO') {
+    if (dto.stock !== undefined) clean.stock = Math.max(0, Math.trunc(Number(dto.stock)));
+    if (dto.unidadMedida?.trim()) clean.unidadMedida = dto.unidadMedida.trim();
+  }
+
+  if (dto.tipo === 'PERECIBLE') {
+    if (dto.fechaCaducidad?.trim()) clean.fechaCaducidad = dto.fechaCaducidad.trim();
+    if (dto.condicionesAlmacenamiento?.trim()) {
+      clean.condicionesAlmacenamiento = dto.condicionesAlmacenamiento.trim();
+    }
+  }
+
+  if (dto.tipo === 'SERVICIO') {
+    if (dto.duracionServicio?.trim()) clean.duracionServicio = dto.duracionServicio.trim();
+    if (dto.modalidadServicio !== undefined) clean.modalidadServicio = dto.modalidadServicio;
+    if (dto.cuposDiarios !== undefined) clean.cuposDiarios = Math.max(1, Math.trunc(Number(dto.cuposDiarios)));
+  }
+
+  const validUrl = sanitizeHttpUrl(dto.imagenUrl);
+  if (validUrl) clean.imagenUrl = validUrl;
+
+  return clean;
+}
+
+function getAuthHeaders(): HeadersInit {
+  const token = localStorage.getItem('access_token') ?? localStorage.getItem('token');
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    headers: {
+      ...getAuthHeaders(),
+      ...init?.headers,
+    },
+  });
+
+  if (!response.ok) {
+    let errorBody: unknown = null;
+    try {
+      errorBody = await response.json();
+    } catch {
+      // Sin cuerpo JSON
+    }
+    throw new Error(extractNestErrorMessage(errorBody, `Error ${response.status} en el servidor.`));
+  }
+
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+export const sellerApi = {
+  // --- PERFIL ---
+  getPerfil: () => request<PerfilVendedor>('/vendedor/perfil'),
+
+  solicitarCambioPerfil: (dto: CreateProfileChangePayload) =>
+    request<SolicitudActualizacionPerfil>('/vendedor/perfil/solicitud-cambio', {
+      method: 'POST',
+      body: JSON.stringify({
+        campoAModificar: dto.campoAModificar,
+        nuevoValor: dto.nuevoValor.trim(),
+        justificacion: dto.justificacion.trim(),
+      }),
+    }),
+
+  // --- PRODUCTOS ---
+  getProductos: (params?: { tipo?: TipoItem; estado?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.tipo) query.set('tipo', params.tipo);
+    if (params?.estado) query.set('estado', params.estado);
+    const qs = query.toString();
+    return request<Producto[]>(`/vendedor/productos${qs ? `?${qs}` : ''}`);
+  },
+
+  createProducto: (dto: ProductPayload) =>
+    request<Producto>('/vendedor/productos', {
+      method: 'POST',
+      body: JSON.stringify(sanitizeProductPayload(dto)),
+    }),
+
+  updateProducto: (id: string, dto: Partial<ProductPayload>) =>
+    request<Producto>(`/vendedor/productos/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(sanitizeProductPayload(dto)),
+    }),
+
+  deleteProducto: (id: string) =>
+    request<void>(`/vendedor/productos/${id}`, {
+      method: 'DELETE',
+    }),
+
+  // --- HISTORIAS ---
+  getHistorias: () => request<SolicitudHistoriaProducto[]>('/vendedor/historias'),
+
+  createHistoria: (dto: CreateStoryPayload) =>
+    request<SolicitudHistoriaProducto>('/vendedor/historias', {
+      method: 'POST',
+      body: JSON.stringify({
+        productoId: dto.productoId,
+        historiaPropuesta: dto.historiaPropuesta.trim(),
+        ...(sanitizeHttpUrl(dto.mediaUrl) ? { mediaUrl: sanitizeHttpUrl(dto.mediaUrl) } : {}),
+      }),
+    }),
+
+  updateHistoria: (id: string, dto: UpdateStoryPayload) =>
+    request<SolicitudHistoriaProducto>(`/vendedor/historias/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        ...(dto.historiaPropuesta !== undefined ? { historiaPropuesta: dto.historiaPropuesta.trim() } : {}),
+        ...(sanitizeHttpUrl(dto.mediaUrl) ? { mediaUrl: sanitizeHttpUrl(dto.mediaUrl) } : {}),
+      }),
+    }),
+};

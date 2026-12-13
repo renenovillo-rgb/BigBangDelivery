@@ -40,6 +40,8 @@ export type EstadoHistoria = 'EN_REVISION' | 'PUBLICADA' | 'RECHAZADA';
 
 export type EstadoSolicitud = 'PENDIENTE' | 'APROBADA' | 'RECHAZADA';
 
+export type TarifaIva = 0 | 15;
+
 
 // ==========================================
 // 2. USUARIO Y AUTENTICACIÓN
@@ -137,6 +139,7 @@ export interface Producto {
   nombre: string;
   descripcion: string;
   precio: number;
+  tarifaIva?: TarifaIva;
   imagenUrl: string;
   tipo: TipoItem;
   estado: EstadoProducto;
