@@ -11,6 +11,8 @@ import { SellerProductsPage } from './pages/seller/ProductPage';
 import BuyerApp from './pages/buyer/BuyerApp';
 import { PlatformProvider } from './platform/PlatformProvider';
 import { SellerProvider } from './pages/seller/SellerProvider';
+import { AuthProvider } from './context/AuthContext';
+import LoginPage from './pages/auth/LoginPage';
 
 // Admin Pages (conectadas al backend real vía adminService)
 import AdminLayout from './pages/admin/AdminLayout';
@@ -27,11 +29,13 @@ import SubscriptionsPage from './pages/admin/SubscriptionsPage';
 function App() {
   return (
     <BrowserRouter basename={import.meta.env.BASE_URL}>
-      <PlatformProvider>
-        <SellerProvider>
-          <Routes>
-            <Route
-              path="/admin"
+      <AuthProvider>
+        <PlatformProvider>
+          <SellerProvider>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route
+                path="/admin"
               element={
                 <RequireAdminRoute>
                   <AdminLayout />
@@ -66,10 +70,11 @@ function App() {
               <Route index element={<Navigate to="/vendedor/resumen" replace />} />
             </Route>
 
-            <Route path="/comprador" element={<BuyerApp />} />
-          </Routes>
-        </SellerProvider>
-      </PlatformProvider>
+              <Route path="/comprador" element={<BuyerApp />} />
+            </Routes>
+          </SellerProvider>
+        </PlatformProvider>
+      </AuthProvider>
     </BrowserRouter>
   );
 }
