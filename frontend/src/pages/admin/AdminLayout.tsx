@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell,
   ClipboardCheck,
   CreditCard,
   LayoutDashboard,
   Layers,
+  LogOut,
   Menu,
   Receipt,
   ShieldCheck,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { adminService } from '../../services/admin.service';
 import type { AdminOutletContext } from './components/context';
 import { isPendingStory } from './components/labels';
@@ -44,8 +46,19 @@ const SECTION_TITLES: Record<string, string> = {
 
 export const AdminLayout = () => {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const { usuario, logout } = useAuth();
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(isDesktop);
   const [pendingCount, setPendingCount] = useState<number>(0);
+
+  const adminDisplayName = usuario?.nombres
+    ? `${usuario.nombres} ${usuario.apellidos ?? ''}`.trim()
+    : 'Administrador General';
+
+  const handleLogout = () => {
+    logout();
+    navigate('/login', { replace: true });
+  };
 
   const segments = pathname.split('/').filter(Boolean);
   const section = segments[1] ?? 'dashboard';
@@ -180,9 +193,9 @@ export const AdminLayout = () => {
         </div>
 
         <div className="mx-4 mb-2 flex items-center gap-3 rounded-2xl bg-[#F7F5EC] p-3">
-          <Avatar name="Administrador" />
+          <Avatar name={adminDisplayName} />
           <div className="min-w-0">
-            <p className="truncate text-sm font-bold text-[#2F3A2F]">Administrador General</p>
+            <p className="truncate text-sm font-bold text-[#2F3A2F]">{adminDisplayName}</p>
             <p className="flex items-center gap-1.5 text-xs text-[#6B7A6B]">
               <ShieldCheck className="h-3.5 w-3.5" /> Acceso total
             </p>
@@ -239,7 +252,7 @@ export const AdminLayout = () => {
           ))}
         </nav>
 
-        <div className="border-t border-[#2F3A2F]/10 p-4">
+        <div className="space-y-1 border-t border-[#2F3A2F]/10 p-4">
           <Link
             to="/comprador"
             onClick={closeOnMobile}
@@ -250,6 +263,16 @@ export const AdminLayout = () => {
             </span>
             Ver como comprador
           </Link>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-sm font-semibold text-[#9A3F2A] transition hover:bg-[#F2D9D0]/70"
+          >
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#F2D9D0] text-[#9A3F2A]">
+              <LogOut className="h-4 w-4" />
+            </span>
+            Cerrar sesión
+          </button>
         </div>
       </aside>
 
