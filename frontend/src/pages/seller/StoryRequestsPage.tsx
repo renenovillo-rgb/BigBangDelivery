@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { BookOpen, Paperclip, Plus } from 'lucide-react';
+import { BookOpen, Paperclip, Pencil, Plus } from 'lucide-react';
 import type { SolicitudHistoriaProducto } from '../../types';
 import { useSeller } from './sellerContext';
 import { Button, Card, EmptyState, Field, Modal, PageHeading, Pill } from '../../components/ui';
@@ -20,9 +20,10 @@ const FeedbackBox = ({ story }: { story: SolicitudHistoriaProducto }) => {
 };
 
 export const SellerStoriesPage = () => {
-  const { stories, products, addStory } = useSeller();
+  const { stories, products, addStory, updateStory } = useSeller();
 
   const [formOpen, setFormOpen] = useState(false);
+  const [editingStory, setEditingStory] = useState<SolicitudHistoriaProducto | null>(null);
   const [selected, setSelected] = useState<SolicitudHistoriaProducto | null>(null);
   const [productId, setProductId] = useState('');
   const [text, setText] = useState('');
@@ -33,6 +34,7 @@ export const SellerStoriesPage = () => {
   const eligible = products.filter((p) => p.estado === 'PUBLICADO' || p.estado === 'AGOTADO');
 
   const openForm = () => {
+    setEditingStory(null);
     setProductId(eligible[0]?.id ?? '');
     setText('');
     setMediaUrl('');
@@ -40,12 +42,39 @@ export const SellerStoriesPage = () => {
     setFormOpen(true);
   };
 
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!productId) { setError('Elige el producto o servicio de tu historia.'); return; }
-    if (text.trim().length < MIN_STORY) { setError(`Cuenta un poco más: escribe al menos ${MIN_STORY} caracteres.`); return; }
-    addStory(productId, text, mediaUrl);
+  const openEdit = (story: SolicitudHistoriaProducto) => {
+    setSelected(null);
+    setEditingStory(story);
+    setProductId(story.productoId);
+    setText(story.historiaPropuesta);
+    setMediaUrl(story.mediaUrl ?? '');
+    setError('');
+    setFormOpen(true);
+  };
+
+  const closeForm = () => {
     setFormOpen(false);
+    setEditingStory(null);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingStory && !productId) {
+      setError('Elige el producto o servicio de tu historia.');
+      return;
+    }
+    if (text.trim().length < MIN_STORY) {
+      setError(`Cuenta un poco más: escribe al menos ${MIN_STORY} caracteres.`);
+      return;
+    }
+
+    if (editingStory) {
+      if (await updateStory(editingStory.id, text, mediaUrl)) closeForm();
+      return;
+    }
+
+    await addStory(productId, text, mediaUrl);
+    closeForm();
   };
 
   const sorted = [...stories].sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion));
@@ -62,6 +91,7 @@ export const SellerStoriesPage = () => {
         <div className="grid gap-4 sm:gap-5 md:grid-cols-2 xl:grid-cols-3">
           {sorted.map((s) => {
             const st = STORY_STATUS[s.estado];
+            const rejected = s.estado === 'RECHAZADA';
             return (
               <Card key={s.id} className="flex flex-col p-5">
                 <div className="flex items-start justify-between gap-3">
@@ -84,8 +114,15 @@ export const SellerStoriesPage = () => {
                   )}
                 </div>
 
-                <div className="mt-auto pt-4">
-                  <Button variant="secondary" size="sm" className="w-full" onClick={() => setSelected(s)}>Ver detalle completo</Button>
+                <div className="mt-auto flex flex-col gap-2 pt-4">
+                  {rejected && (
+                    <Button size="sm" className="w-full" onClick={() => openEdit(s)}>
+                      <Pencil className="h-4 w-4" /> Corregir y reenviar
+                    </Button>
+                  )}
+                  <Button variant="secondary" size="sm" className="w-full" onClick={() => setSelected(s)}>
+                    Ver detalle completo
+                  </Button>
                 </div>
               </Card>
             );
@@ -102,23 +139,32 @@ export const SellerStoriesPage = () => {
 
       {formOpen && (
         <Modal
-          onClose={() => setFormOpen(false)}
-          title="Nueva historia"
-          subtitle="Se enviará al administrador para su revisión."
+          onClose={closeForm}
+          title={editingStory ? `Corregir historia ${editingStory.codigoHistoria}` : 'Nueva historia'}
+          subtitle={editingStory
+            ? `Publicación: ${editingStory.nombreProducto} · volverá a revisión del administrador.`
+            : 'Se enviará al administrador para su revisión.'}
           footer={(
             <>
-              <Button variant="secondary" onClick={() => setFormOpen(false)}>Cancelar</Button>
-              <Button type="submit" form="story-form" disabled={!eligible.length}>Enviar a revisión</Button>
+              <Button variant="secondary" onClick={closeForm}>Cancelar</Button>
+              <Button type="submit" form="story-form" disabled={!editingStory && !eligible.length}>
+                {editingStory ? 'Reenviar a revisión' : 'Enviar a revisión'}
+              </Button>
             </>
           )}
         >
-          {eligible.length ? (
+          {editingStory || eligible.length ? (
             <form id="story-form" noValidate onSubmit={submit} className="space-y-4 pb-3">
-              <Field label="Producto o servicio">
-                <select value={productId} onChange={(e) => { setProductId(e.target.value); setError(''); }} className={inputCls}>
-                  {eligible.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
-                </select>
-              </Field>
+              {editingStory ? (
+                <FeedbackBox story={editingStory} />
+              ) : (
+                <Field label="Producto o servicio">
+                  <select value={productId} onChange={(e) => { setProductId(e.target.value); setError(''); }} className={inputCls}>
+                    {eligible.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
+                  </select>
+                </Field>
+              )}
+
               <Field label="Tu historia" hint={`${text.trim().length}/${MIN_STORY} caracteres mínimos`} error={error || undefined}>
                 <textarea
                   rows={5}
@@ -145,7 +191,16 @@ export const SellerStoriesPage = () => {
           onClose={() => setSelected(null)}
           title={`Historia ${selected.codigoHistoria}`}
           subtitle={`${selected.nombreProducto} · enviada el ${prettyStamp(selected.fechaCreacion)}`}
-          footer={<Button variant="secondary" onClick={() => setSelected(null)}>Cerrar</Button>}
+          footer={(
+            <>
+              <Button variant="secondary" onClick={() => setSelected(null)}>Cerrar</Button>
+              {selected.estado === 'RECHAZADA' && (
+                <Button onClick={() => openEdit(selected)}>
+                  <Pencil className="h-4 w-4" /> Corregir y reenviar
+                </Button>
+              )}
+            </>
+          )}
         >
           <div className="space-y-4 pb-3">
             <Pill tone={STORY_STATUS[selected.estado].tone}>{STORY_STATUS[selected.estado].label}</Pill>

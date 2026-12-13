@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { PerfilVendedor, Pedido, Producto, SolicitudActualizacionPerfil, SolicitudHistoriaProducto } from '../../types';
 import { INITIAL_PROFILE, INITIAL_SETTINGS } from './sellerData';
@@ -8,13 +8,18 @@ import type { ChangeField, SellerContextValue } from './sellerContext';
 import { usePlatform } from '../../platform/platformContext';
 import type { ProfileRequest, PublicProfileChanges } from '../../platform/platformData';
 import { NEXT_ORDER_STEP, stamp } from '../../components/utils';
+import { sellerApi } from './services/sellerApi';
+import { extractNestErrorMessage } from '../utils/nestError';
 
-/* El panel del vendedor muestra la tienda SEL-001 de la plataforma compartida */
+/* El panel del vendedor muestra la tienda SEL-001 en modo demo local */
 const SELLER_ID = 'SEL-001';
 const STORE_ID = 'store-1';
 
+const hasAuthToken = () =>
+  Boolean(localStorage.getItem('access_token') ?? localStorage.getItem('token'));
+
 const slug = (s: string) =>
-  s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
 const nextCode = (prefix: string, codes: string[]) => {
   const max = Math.max(0, ...codes.map((c) => Number(c.split('-')[1]) || 0));
@@ -39,6 +44,7 @@ const fromForm = (f: ProductForm): Partial<Producto> => {
     nombre: f.nombre.trim(),
     descripcion: f.descripcion.trim(),
     precio: f.precio,
+    tarifaIva: f.tarifaIva,
     tipo: f.tipo,
     categoriaNombre,
     categoriaId: `cat-${slug(categoriaNombre)}`,
@@ -59,11 +65,39 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
 
   const [settings, setSettings] = useState(INITIAL_SETTINGS);
   const [storeOpen, setStoreOpenState] = useState(true);
+  const [apiProfile, setApiProfile] = useState<PerfilVendedor | null>(null);
+  const [apiProducts, setApiProducts] = useState<Producto[] | null>(null);
+  const [apiStories, setApiStories] = useState<SolicitudHistoriaProducto[] | null>(null);
 
-  // Vista del vendedor sobre los datos de la plataforma
+  // Sincronización inicial con el backend NestJS si existe sesión JWT activa
+  useEffect(() => {
+    if (!hasAuthToken()) return;
+    let cancelled = false;
+
+    Promise.all([
+      sellerApi.getPerfil(),
+      sellerApi.getProductos(),
+      sellerApi.getHistorias(),
+    ])
+      .then(([perfilRes, productosRes, historiasRes]) => {
+        if (cancelled) return;
+        setApiProfile(perfilRes);
+        setApiProducts(productosRes);
+        setApiStories(historiasRes);
+      })
+      .catch((err) => {
+        if (!cancelled) notify(extractNestErrorMessage(err), 'error');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [notify]);
+
+  // Vista del vendedor (prioriza datos reales del backend cuando están cargados)
   const vendor = platform.vendors.find((v) => v.id === SELLER_ID)!;
   const plan = platform.plans.find((p) => p.id === vendor.planId) ?? platform.plans[0];
-  const profile: PerfilVendedor = {
+  const profile: PerfilVendedor = apiProfile ?? {
     ...INITIAL_PROFILE,
     nombreCompleto: vendor.nombreCompleto,
     nombreComercial: vendor.nombreComercial,
@@ -74,9 +108,9 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     establecimiento: vendor.establecimiento,
     puntoEmision: vendor.puntoEmision,
   };
-  const products = platform.products.filter((p) => p.tiendaId === STORE_ID);
+  const products = apiProducts ?? platform.products.filter((p) => p.tiendaId === STORE_ID);
   const orders = platform.orders.filter((o) => o.tiendaId === STORE_ID);
-  const stories = platform.stories.filter((s) => s.vendedorId === SELLER_ID);
+  const stories = apiStories ?? platform.stories.filter((s) => s.vendedorId === SELLER_ID);
   const changeRequests = platform.fiscalRequests.filter((r) => r.vendedorId === SELLER_ID);
   const profileRequests = platform.profileRequests.filter((r) => r.vendedorId === SELLER_ID);
 
@@ -84,13 +118,15 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, ...patch, fechaActualizacion: stamp(new Date()) } : o)));
 
   /* Suma (o resta) las unidades de un pedido al inventario */
-  const moveStock = (order: Pedido, sign: 1 | -1) =>
-    setProducts((prev) =>
+  const moveStock = (order: Pedido, sign: 1 | -1) => {
+    const updater = (prev: Producto[]) =>
       prev.map((p) => {
         const qty = order.items.filter((i) => i.productoId === p.id).reduce((s, i) => s + i.cantidad, 0);
         return qty && p.stock !== undefined ? withStock(p, p.stock + sign * qty) : p;
-      }),
-    );
+      });
+    if (apiProducts) setApiProducts((prev) => (prev ? updater(prev) : null));
+    else setProducts(updater);
+  };
 
   const value: SellerContextValue = {
     profile,
@@ -140,15 +176,61 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     cancelOrder: (id, motivo) => {
       const order = orders.find((o) => o.id === id);
       if (!order || order.estadoPedido === 'COMPLETADO' || order.estadoPedido === 'CANCELADO') return;
-      // Si ya se había aceptado, el stock descontado vuelve al inventario
       if (order.numeroFactura) moveStock(order, 1);
       patchOrder(id, { estadoPedido: 'CANCELADO', motivoCancelacion: motivo });
       notify(`Pedido ${order.numeroPedido} cancelado.`);
     },
 
-    saveProduct: (form, editingId, asDraft) => {
+    saveProduct: async (form, editingId, asDraft) => {
       const fields = fromForm(form);
       const estado = asDraft ? 'BORRADOR' : 'PENDIENTE_REVISION';
+
+      if (hasAuthToken()) {
+        try {
+          if (editingId) {
+            const updated = await sellerApi.updateProducto(editingId, {
+              nombre: fields.nombre!,
+              descripcion: fields.descripcion!,
+              precio: fields.precio!,
+              tarifaIva: fields.tarifaIva,
+              categoriaNombre: fields.categoriaNombre,
+              tipo: fields.tipo!,
+              stock: fields.stock,
+              unidadMedida: fields.unidadMedida,
+              fechaCaducidad: fields.fechaCaducidad,
+              condicionesAlmacenamiento: fields.condicionesAlmacenamiento,
+              duracionServicio: fields.duracionServicio,
+              modalidadServicio: fields.modalidadServicio,
+              cuposDiarios: fields.cuposDiarios,
+              imagenUrl: fields.imagenUrl,
+            });
+            setApiProducts((prev) => (prev ?? []).map((p) => (p.id === editingId ? updated : p)));
+          } else {
+            const created = await sellerApi.createProducto({
+              nombre: fields.nombre!,
+              descripcion: fields.descripcion!,
+              precio: fields.precio!,
+              tarifaIva: fields.tarifaIva,
+              categoriaNombre: fields.categoriaNombre,
+              tipo: fields.tipo!,
+              stock: fields.stock,
+              unidadMedida: fields.unidadMedida,
+              fechaCaducidad: fields.fechaCaducidad,
+              condicionesAlmacenamiento: fields.condicionesAlmacenamiento,
+              duracionServicio: fields.duracionServicio,
+              modalidadServicio: fields.modalidadServicio,
+              cuposDiarios: fields.cuposDiarios,
+              imagenUrl: fields.imagenUrl,
+            });
+            setApiProducts((prev) => [created, ...(prev ?? [])]);
+          }
+          notify(editingId ? 'Publicación actualizada.' : 'Enviado a revisión. Te avisaremos cuando se publique.');
+          return true;
+        } catch (err) {
+          notify(extractNestErrorMessage(err), 'error');
+          return false;
+        }
+      }
 
       if (editingId) {
         setProducts((prev) =>
@@ -178,8 +260,19 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
       return true;
     },
 
-    deleteProduct: (id) => {
+    deleteProduct: async (id) => {
       const target = products.find((p) => p.id === id);
+      if (hasAuthToken()) {
+        try {
+          await sellerApi.deleteProducto(id);
+          setApiProducts((prev) => (prev ?? []).filter((p) => p.id !== id));
+          if (target) notify(`“${target.nombre}” eliminado.`);
+        } catch (err) {
+          notify(extractNestErrorMessage(err), 'error');
+        }
+        return;
+      }
+
       setProducts((prev) => prev.filter((p) => p.id !== id));
       if (target) notify(`“${target.nombre}” eliminado.`);
     },
@@ -188,20 +281,51 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
       const target = products.find((p) => p.id === id);
       if (!target) return;
       const pausing = target.estado === 'PUBLICADO' || target.estado === 'AGOTADO';
-      setProducts((prev) =>
+      const updater = (prev: Producto[]) =>
         prev.map((p) => {
           if (p.id !== id) return p;
-          if (pausing) return { ...p, estado: 'DESACTIVADO' };
-          return p.stock === 0 ? { ...p, estado: 'AGOTADO' } : { ...p, estado: 'PUBLICADO' };
-        }),
-      );
+          if (pausing) return { ...p, estado: 'DESACTIVADO' as const };
+          return p.stock === 0 ? { ...p, estado: 'AGOTADO' as const } : { ...p, estado: 'PUBLICADO' as const };
+        });
+      if (apiProducts) setApiProducts((prev) => (prev ? updater(prev) : null));
+      else setProducts(updater);
       notify(pausing ? `“${target.nombre}” pausado: ya no se muestra a los compradores.` : `“${target.nombre}” visible de nuevo.`);
     },
 
-    adjustStock: (id, delta) =>
-      setProducts((prev) => prev.map((p) => (p.id === id && p.stock !== undefined ? withStock(p, p.stock + delta) : p))),
+    adjustStock: async (id, delta) => {
+      const target = products.find((p) => p.id === id);
+      if (!target || target.stock === undefined) return;
+      const nextStock = Math.max(0, target.stock + delta);
 
-    addStory: (productId, historia, mediaUrl) => {
+      if (hasAuthToken()) {
+        try {
+          const updated = await sellerApi.updateProducto(id, { stock: nextStock });
+          setApiProducts((prev) => (prev ?? []).map((p) => (p.id === id ? updated : p)));
+        } catch (err) {
+          notify(extractNestErrorMessage(err), 'error');
+        }
+        return;
+      }
+
+      setProducts((prev) => prev.map((p) => (p.id === id && p.stock !== undefined ? withStock(p, p.stock + delta) : p)));
+    },
+
+    addStory: async (productId, historia, mediaUrl) => {
+      if (hasAuthToken()) {
+        try {
+          const created = await sellerApi.createHistoria({
+            productoId: productId,
+            historiaPropuesta: historia,
+            mediaUrl,
+          });
+          setApiStories((prev) => [created, ...(prev ?? [])]);
+          notify('Historia enviada a revisión del administrador.');
+        } catch (err) {
+          notify(extractNestErrorMessage(err), 'error');
+        }
+        return;
+      }
+
       const product = products.find((p) => p.id === productId);
       const created: SolicitudHistoriaProducto = {
         id: `HIS-${Date.now()}`,
@@ -218,7 +342,61 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
       notify('Historia enviada a revisión del administrador.');
     },
 
-    addChangeRequest: (campo: ChangeField, nuevoValor, justificacion) => {
+    updateStory: async (storyId, historia, mediaUrl) => {
+      const target = stories.find((s) => s.id === storyId);
+      if (!target) return false;
+      if (target.estado !== 'RECHAZADA') {
+        notify('Solo puedes editar historias que hayan sido rechazadas.', 'error');
+        return false;
+      }
+
+      if (hasAuthToken()) {
+        try {
+          const updated = await sellerApi.updateHistoria(storyId, {
+            historiaPropuesta: historia,
+            mediaUrl,
+          });
+          setApiStories((prev) => (prev ?? []).map((s) => (s.id === storyId ? updated : s)));
+          notify('Historia corregida y reenviada a revisión.');
+          return true;
+        } catch (err) {
+          notify(extractNestErrorMessage(err), 'error');
+          return false;
+        }
+      }
+
+      setStories((prev) =>
+        prev.map((s) =>
+          s.id === storyId
+            ? {
+                ...s,
+                historiaPropuesta: historia.trim(),
+                mediaUrl: mediaUrl.trim(),
+                estado: 'EN_REVISION',
+              }
+            : s,
+        ),
+      );
+      notify('Historia corregida y reenviada a revisión.');
+      return true;
+    },
+
+    addChangeRequest: async (campo: ChangeField, nuevoValor, justificacion) => {
+      if (hasAuthToken()) {
+        try {
+          const created = await sellerApi.solicitarCambioPerfil({
+            campoAModificar: campo,
+            nuevoValor,
+            justificacion,
+          });
+          setFiscalRequests((prev) => [created, ...prev]);
+          notify('Solicitud enviada. El administrador revisará el cambio.');
+        } catch (err) {
+          notify(extractNestErrorMessage(err), 'error');
+        }
+        return;
+      }
+
       const current: Record<ChangeField, string> = {
         telefono: profile.telefono,
         email: profile.email,

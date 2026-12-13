@@ -40,6 +40,7 @@ const toForm = (p: Producto): ProductForm => ({
   nombre: p.nombre,
   descripcion: p.descripcion,
   precio: p.precio,
+  tarifaIva: p.tarifaIva ?? 15,
   categoriaNombre: p.categoriaNombre ?? '',
   tipo: p.tipo,
   unidadMedida: p.unidadMedida ?? 'unidad',
@@ -107,11 +108,11 @@ export const SellerProductsPage = () => {
     setFormOpen(true);
   };
 
-  const submit = (asDraft: boolean) => {
+  const submit = async (asDraft: boolean) => {
     const found = validate(form, asDraft);
     setErrors(found);
     if (Object.keys(found).length) return;
-    if (saveProduct(form, editingId, asDraft)) setFormOpen(false);
+    if (await saveProduct(form, editingId, asDraft)) setFormOpen(false);
   };
 
   const onImageFile = (e: ChangeEvent<HTMLInputElement>) => {
@@ -210,6 +211,10 @@ export const SellerProductsPage = () => {
                       {p.unidadMedida && <span className="text-[11px] font-medium text-[#2F3A2F]/45"> / {p.unidadMedida}</span>}
                     </span>
 
+                    <p className="text-[11px] font-semibold text-[#6B7A6B]">
+                      IVA {p.tarifaIva ?? 15}% · PVP {money(p.precio * (1 + (p.tarifaIva ?? 15) / 100))}
+                    </p>
+
                     {p.tipo === 'SERVICIO' ? (
                       <Pill tone="blue">{p.cuposDiarios ?? 1} cupos/día</Pill>
                     ) : (
@@ -301,10 +306,27 @@ export const SellerProductsPage = () => {
               <textarea rows={3} value={form.descripcion} onChange={(e) => set('descripcion', e.target.value)} placeholder="Cuéntales a tus compradores qué ofreces…" className={`${inputCls} resize-none`} />
             </Field>
 
-            <div className="grid gap-4 sm:grid-cols-3">
-              <Field label="Precio ($)" error={errors.precio}>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field
+                label="Precio base sin IVA ($)"
+                error={errors.precio}
+                hint={form.precio > 0 ? `PVP con IVA (${form.tarifaIva}%): ${money(form.precio * (1 + form.tarifaIva / 100))}` : undefined}
+              >
                 <input type="number" inputMode="decimal" step="0.01" min="0" value={form.precio || ''} onChange={(e) => set('precio', parseFloat(e.target.value) || 0)} className={inputCls} />
               </Field>
+              <Field label="Tarifa IVA (SRI Ecuador)">
+                <select
+                  value={form.tarifaIva}
+                  onChange={(e) => set('tarifaIva', Number(e.target.value) as 0 | 15)}
+                  className={inputCls}
+                >
+                  <option value={15}>15 % — Tarifa general</option>
+                  <option value={0}>0 % — Exento (Art. 55 LRTI)</option>
+                </select>
+              </Field>
+            </div>
+
+            <div className={`grid gap-4 ${physical ? 'sm:grid-cols-2' : ''}`}>
               <Field label="Categoría">
                 <input list="seller-categories" value={form.categoriaNombre} onChange={(e) => set('categoriaNombre', e.target.value)} placeholder="Ej: Lácteos" className={inputCls} />
                 <datalist id="seller-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>

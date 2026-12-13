@@ -10,6 +10,8 @@ import type { ChangeField } from './sellerContext';
 import { Button, Card, Field, LinkButton, Modal, PageHeading, Pill, SectionTitle } from '../../components/ui';
 import type { Tone } from '../../components/utils';
 import { daysUntil, inputCls, money, prettyStamp } from '../../components/utils';
+import { isValidEcuadorCedula, isValidEcuadorRuc } from '../utils/ecuadorIdValidator';
+
 
 const FIELD_LABEL: Record<ChangeField, string> = {
   direccionNegocio: 'Dirección fiscal del negocio',
@@ -104,9 +106,19 @@ export const SellerProfilePage = () => {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!nuevoValor.trim() || !justificacion.trim()) { setError('Completa el nuevo valor y la justificación.'); return; }
-    if (nuevoValor.trim() === current[campo]) { setError('El nuevo valor es igual al actual.'); return; }
-    addChangeRequest(campo, nuevoValor, justificacion);
+    const cleanVal = nuevoValor.trim();
+    if (!cleanVal || !justificacion.trim()) { setError('Completa el nuevo valor y la justificación.'); return; }
+    if (cleanVal === current[campo]) { setError('El nuevo valor es igual al actual.'); return; }
+    if (campo === 'identificacionFiscal' && !isValidEcuadorCedula(cleanVal) && !isValidEcuadorRuc(cleanVal)) {
+      setError('Ingresa una Cédula (10 dígitos) o RUC ecuatoriano (13 dígitos) válido según el SRI.');
+      return;
+    }
+
+    if (justificacion.trim().length < 10) {
+      setError('La justificación debe tener al menos 10 caracteres.');
+      return;
+    }
+    addChangeRequest(campo, cleanVal, justificacion);
     setModalOpen(false);
   };
 
@@ -314,8 +326,16 @@ export const SellerProfilePage = () => {
             <Field label="Valor actual">
               <input value={current[campo]} readOnly className={`${inputCls} cursor-not-allowed text-[#2F3A2F]/55`} />
             </Field>
-            <Field label="Nuevo valor">
-              <input value={nuevoValor} onChange={(e) => { setNuevoValor(e.target.value); setError(''); }} placeholder="Escribe el dato correcto" className={inputCls} />
+            <Field
+              label="Nuevo valor"
+              hint={campo === 'identificacionFiscal' ? 'Debe ser una Cédula (10 dígitos) o RUC (13 dígitos) ecuatoriano válido.' : undefined}
+            >
+              <input
+                value={nuevoValor}
+                onChange={(e) => { setNuevoValor(e.target.value); setError(''); }}
+                placeholder={campo === 'identificacionFiscal' ? 'Ej: 0102030405001' : 'Escribe el dato correcto'}
+                className={inputCls}
+              />
             </Field>
             <Field label="Justificación" error={error || undefined}>
               <textarea rows={3} value={justificacion} onChange={(e) => { setJustificacion(e.target.value); setError(''); }} placeholder="Ej: cambio de domicilio fiscal o renovación de número telefónico…" className={`${inputCls} resize-none`} />

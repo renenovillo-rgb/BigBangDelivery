@@ -35,7 +35,7 @@ export interface SellerContextValue {
   cancelOrder: (id: string, motivo: string) => void;
 
   /** Devuelve false si no se pudo guardar (por ejemplo, límite del plan). */
-  saveProduct: (form: ProductForm, editingId: string | null, asDraft: boolean) => boolean;
+  saveProduct: (form: ProductForm, editingId: string | null, asDraft: boolean) => boolean | Promise<boolean>;
   deleteProduct: (id: string) => void;
   togglePublished: (id: string) => void;
   adjustStock: (id: string, delta: number) => void;
@@ -43,6 +43,7 @@ export interface SellerContextValue {
   addStory: (productId: string, historia: string, mediaUrl: string) => void;
   addChangeRequest: (campo: ChangeField, nuevoValor: string, justificacion: string) => void;
   addProfileRequest: (cambios: PublicProfileChanges, justificacion: string) => void;
+  updateStory: (storyId: string, historia: string, mediaUrl: string) => boolean | Promise<boolean>;
 }
 
 export const SellerContext = createContext<SellerContextValue | null>(null);
