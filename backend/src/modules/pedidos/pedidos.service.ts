@@ -155,6 +155,7 @@ export class PedidosService {
         );
         for (const linea of lineas) linea.pedidoId = pedido.id;
         pedido.items = await manager.save(lineas);
+        pedido.tienda = deTienda[0].tienda!; // para mostrar el nombre de la tienda en el recibo
         creados.push(pedido);
       }
 
@@ -261,6 +262,8 @@ export class PedidosService {
       const detalles = await manager.find(DetallePedido, { where: { pedidoId: id } });
       await reponerStock(manager, detalles);
       pedido.items = detalles;
+      // No se carga con la consulta bloqueada: FOR UPDATE no admite el lado opcional de un JOIN.
+      pedido.tienda = (await manager.findOne(Tienda, { where: { id: pedido.tiendaId } }))!;
       return this.aVista(pedido);
     });
   }
