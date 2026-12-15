@@ -4,7 +4,7 @@ Guía de cómo está organizada la base de datos, qué guarda cada tabla, qué p
 
 - **Motor:** PostgreSQL 16, con TypeORM desde el backend NestJS.
 - **Fuente de verdad del esquema:** las migraciones en `backend/src/database/migrations`. Las entidades (`*.entity.ts`) describen el mismo esquema en código.
-- **Última revisión:** 15 de diciembre de 2026, con las migraciones `EsquemaInicial` y `AuditoriaAdmin`.
+- **Última revisión:** 15 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin` y `ModeracionProductos`.
 
 > **Regla del equipo:** cada pull request que agregue una migración debe actualizar también este documento (tabla, diagrama y, si aplica, la sección de problemas conocidos).
 
@@ -63,6 +63,7 @@ erDiagram
     usuarios ||--o{ tiendas : "es dueño de"
     usuarios ||--o{ pedidos : "compra"
     usuarios |o--o{ auditoria_admin : "registra (admin)"
+    usuarios |o--o{ productos : "revisa (admin)"
 
     perfiles_vendedor ||--o{ productos : "publica"
     perfiles_vendedor ||--o{ solicitudes_actualizacion_perfil : "pide cambios"
@@ -102,7 +103,7 @@ tiendas.vendedor_id → usuarios.id
 | `perfiles_vendedor` | `PerfilVendedorEntity` (`modules/seller/entities`) | Solo el seed (ver problema P2) | Módulo vendedor, SRI |
 | `tiendas` | `Tienda` (`entities/tienda.entity.ts`) | Seed; admin cambia estado | Panel admin, vendedor (bloqueo por suspensión), catálogo |
 | `categorias` | `Categoria` (`entities/categoria.entity.ts`) | Panel admin, seed | Panel admin, vendedor, catálogo |
-| `productos` | `ProductoEntity` (`modules/seller/entities/product.entity.ts`) | Vendedor (`/vendedor/productos`), seed; admin devuelve stock al cancelar | Vendedor, admin (conteos), catálogo |
+| `productos` | `ProductoEntity` (`modules/seller/entities/product.entity.ts`) | Vendedor (`/vendedor/productos`, pausa), admin (moderación, devolver stock al cancelar), seed | Vendedor, admin (moderación y conteos), catálogo |
 | `producto_detalles` | `ProductoDetalle` | Nadie | Nadie |
 | `solicitudes_historia_producto` | `SolicitudHistoriaEntity` (`modules/seller/entities`) | Vendedor (`/vendedor/historias`) | Vendedor |
 | `historias_productos` | `HistoriaProducto` (`entities/historia-producto.entity.ts`) | Nadie (solo el admin cambia su estado) | Panel admin (moderación) |
@@ -196,10 +197,12 @@ Productos y servicios que ofrece cada vendedor. Es la tabla central del catálog
 | `tarifa_iva` | integer | `0` (alimentos en estado natural, Art. 55 LRTI) o `15`. Por defecto 15. La entidad expone `precioConIva` calculado. |
 | `tipo` | enum `PERECIBLE`, `NO_PERECIBLE`, `SERVICIO` | Define qué columnas aplican (abajo). |
 | `estado` | enum | Ver [flujo del producto](#producto). |
+| `pausado` | boolean | El vendedor lo ocultó del catálogo sin perder la aprobación. Solo aplica a productos `PUBLICADO` o `AGOTADO`. |
+| `revisado_por`, `fecha_revision` | uuid, timestamptz | Administrador que hizo la última revisión (aprobar, rechazar o retirar) y cuándo. FK a `usuarios` con `SET NULL`. |
 | `stock` | integer, nulo | `NULL` = stock ilimitado (por ejemplo, servicios). `0` = agotado. |
 | `fecha_caducidad` | date | Solo perecibles. El vendedor no puede guardar uno vencido. |
 | `duracion_servicio`, `modalidad_servicio`, `cupos_diarios` | | Solo servicios. |
-| `motivo_rechazo` | text | Se limpia cuando el vendedor corrige un producto rechazado. |
+| `motivo_rechazo` | text | Lo escribe el admin al rechazar o retirar; el vendedor lo ve. Se limpia cuando el vendedor corrige el producto y lo reenvía. |
 
 Visibilidad para el comprador: ver la [regla del catálogo](#61-qué-productos-ve-el-comprador).
 
@@ -282,8 +285,8 @@ Bitácora de acciones del administrador. Solo se inserta; ninguna ruta la modifi
 | Columna | Notas |
 |---|---|
 | `admin_id` | FK a `usuarios` con `SET NULL`: si se borra el admin, el registro queda sin autor. |
-| `accion` | `TIENDA_ESTADO`, `HISTORIA_MODERADA`, `CATEGORIA_CREADA`, `CATEGORIA_ACTUALIZADA`, `USUARIO_ESTADO`, `PEDIDO_CANCELADO`. |
-| `entidad`, `entidad_id` | Qué se modificó (`tienda`, `categoria`…) y su ID. Índice sobre ambos. |
+| `accion` | `TIENDA_ESTADO`, `HISTORIA_MODERADA`, `CATEGORIA_CREADA`, `CATEGORIA_ACTUALIZADA`, `USUARIO_ESTADO`, `PEDIDO_CANCELADO`, `PRODUCTO_MODERADO`. |
+| `entidad`, `entidad_id` | Qué se modificó (`tienda`, `categoria`, `producto`…) y su ID. Índice sobre ambos. |
 | `detalle` | jsonb: estado anterior y nuevo, motivo, productos afectados. Nunca datos personales. |
 | `fecha` | timestamptz, con índice. |
 
@@ -306,19 +309,28 @@ Solo se dibujan las transiciones que el código hace hoy. Las marcadas "falta" n
 
 ```mermaid
 stateDiagram-v2
-    [*] --> PENDIENTE_REVISION: vendedor crea
-    PENDIENTE_REVISION --> PUBLICADO: falta (nadie aprueba)
-    PENDIENTE_REVISION --> RECHAZADO: falta
+    [*] --> BORRADOR: vendedor guarda borrador
+    [*] --> PENDIENTE_REVISION: vendedor envía
+    BORRADOR --> PENDIENTE_REVISION: vendedor envía
+    PENDIENTE_REVISION --> BORRADOR: vendedor lo retira
+    PENDIENTE_REVISION --> PUBLICADO: admin aprueba
+    PENDIENTE_REVISION --> RECHAZADO: admin rechaza (motivo)
     RECHAZADO --> PENDIENTE_REVISION: vendedor corrige
-    PUBLICADO --> AGOTADO: falta (al vender)
+    PUBLICADO --> PENDIENTE_REVISION: vendedor cambia contenido
+    PUBLICADO --> RECHAZADO: admin retira (motivo)
     AGOTADO --> PUBLICADO: admin cancela un pedido y vuelve stock
     PUBLICADO --> DESACTIVADO: vendedor elimina
     PENDIENTE_REVISION --> DESACTIVADO: vendedor elimina
 ```
 
-- El vendedor nunca borra un producto de verdad: queda `DESACTIVADO`, para no romper pedidos y facturas antiguas.
-- **Nadie pasa un producto a `PUBLICADO`** (problema P5). Hoy solo los del seed están publicados.
-- `BORRADOR` existe en el enum pero ningún flujo lo usa.
+Endpoints: el vendedor usa `POST`, `PUT` y `DELETE /vendedor/productos` y `PATCH /vendedor/productos/:id/pausa`. El admin usa `GET /admin/products?estado=` (cola de revisión) y `PATCH /admin/products/:id/moderate` con `{ decision: APROBAR | RECHAZAR, motivo }`.
+
+- **Qué vuelve a revisión.** En un producto aprobado, cambiar nombre, descripción, imagen, categoría, tipo, tarifa de IVA, duración o modalidad del servicio lo devuelve a `PENDIENTE_REVISION`, porque es lo que revisó el admin. Cambiar precio, stock, unidad, caducidad, condiciones de almacenamiento o cupos se aplica sin revisión. Se compara el valor guardado con el nuevo, no si el campo llegó (el frontend envía todos los campos en cada edición). La lista está en `CAMPOS_CON_REVISION` (`seller.service.ts`).
+- **Pausa.** No es un estado: es la columna `pausado`. El producto sigue `PUBLICADO` y aprobado, solo deja de verse. Al reanudarlo vuelve sin revisión, salvo que esté vencido o la tienda suspendida.
+- **Validaciones.** No se aprueba un perecible vencido. Rechazar o retirar exige motivo. Un producto publicado no puede volver a borrador (para ocultarlo se pausa).
+- **Eliminar.** El vendedor nunca borra un producto de verdad: queda `DESACTIVADO`, para no romper pedidos y facturas antiguas, y deja de aparecer en su lista.
+- **Agotado.** `AGOTADO` existe, pero la venta todavía no lo asigna: el catálogo oculta los productos con `stock = 0` de todas formas.
+- **Bitácora.** Cada decisión del admin queda en `auditoria_admin` (`PRODUCTO_MODERADO`) y en `revisado_por` y `fecha_revision` del producto.
 
 ### Pedido
 
@@ -362,7 +374,7 @@ Hoy las tiendas solo se crean desde el seed (problema P2).
 
 Está definida **una sola vez**, en `aplicarFiltroCatalogoPublico` (`backend/src/modules/catalogo/catalogo-visibilidad.ts`). Todo endpoint que muestre productos al comprador debe usar esa función. Un producto es visible solo si:
 
-1. `productos.estado = 'PUBLICADO'`;
+1. `productos.estado = 'PUBLICADO'` (aprobado por el admin) y `productos.pausado = false`;
 2. su vendedor tiene una tienda `aprobado` **y** su usuario está `activo`;
 3. su categoría no está desactivada (las categorías que no existen en la tabla, como `'cat-general'`, no lo bloquean);
 4. no está vencido (`fecha_caducidad` vacía o desde hoy en adelante, hora de Ecuador);
@@ -394,7 +406,7 @@ En la práctica no se borran usuarios: se cambia su `estado`.
 
 ## 7. Problemas conocidos
 
-Ordenados por cuánto afectan al trabajo del comprador. Cuando se resuelva alguno, quítenlo de aquí en el mismo pull request.
+Ordenados por cuánto afectan al trabajo del comprador. Cuando se resuelva alguno, quítenlo de aquí en el mismo pull request. (P5, "nadie aprueba productos", se resolvió con la moderación de productos.)
 
 | # | Problema | Efecto | Propuesta |
 |---|---|---|---|
@@ -402,7 +414,6 @@ Ordenados por cuánto afectan al trabajo del comprador. Cuando se resuelva algun
 | P2 | **El registro de un vendedor no crea perfil ni tienda.** Solo se crea la fila en `usuarios`. | Un vendedor nuevo no puede usar `/vendedor/*` (404) ni aparecer en el catálogo. Solo funciona el vendedor del seed. | Crear el perfil y la tienda (en `pendiente`) al registrarse como vendedor, o con un paso de "completar perfil". |
 | P3 | **Datos del vendedor duplicados** entre `tiendas` (enlazada al usuario) y `perfiles_vendedor` (enlazado a productos). | Hay que unir tres tablas para ir de un producto a su tienda; los datos (RUC, email) pueden quedar distintos. | A mediano plazo, que `tiendas` apunte a `perfiles_vendedor` o unificar ambas. |
 | P4 | El admin no tiene endpoints para `solicitudes_actualizacion_perfil`. | Los cambios de RUC que pide el vendedor quedan pendientes para siempre. | Endpoints de aprobación en el panel admin. |
-| P5 | **Nadie aprueba productos**: se crean en `PENDIENTE_REVISION` y ningún endpoint los publica. | El catálogo del comprador solo mostrará los productos del seed. | Moderación de productos en el panel admin, o publicación directa si el equipo decide no revisar productos. **Decisión pendiente del equipo.** |
 | P6 | `pedidos.comprador_id` y `pedidos.tienda_id` borran en cascada. | Borrar un usuario o una tienda borra su historial de compras, que puede ser necesario para la contabilidad o el SRI. | Cambiar a `RESTRICT` o `SET NULL`, y no borrar usuarios (solo desactivarlos). |
 | P7 | Montos sin escala fija: `detalle_pedidos.precioUnitario` y `subtotal`, `planes_suscripcion.precioMensual` y `comisionPorcentaje`. | Pueden guardar más de 2 decimales. | Migración a `numeric(10,2)`. |
 | P8 | Tablas sin uso: `servicios` y `producto_detalles`. | Confunden a quien lee el esquema. | Decidir si se usan; si no, eliminarlas en una migración. |
