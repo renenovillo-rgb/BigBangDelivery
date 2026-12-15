@@ -1,14 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { PerfilVendedor, Pedido, Producto, SolicitudActualizacionPerfil, SolicitudHistoriaProducto } from '../../types';
+import type { PerfilVendedor, Pedido, Producto, SolicitudActualizacionPerfil, SolicitudHistoriaProducto, Tienda } from '../../types';
 import { INITIAL_PROFILE, INITIAL_SETTINGS } from './sellerData';
 import type { ProductForm, SellerSettings } from './sellerData';
 import { SellerContext } from './sellerContext';
-import type { ChangeField, SellerContextValue } from './sellerContext';
+import type { ChangeField, EstadoCuentaVendedor, SellerContextValue } from './sellerContext';
 import { usePlatform } from '../../platform/platformContext';
 import type { ProfileRequest, PublicProfileChanges } from '../../platform/platformData';
 import { NEXT_ORDER_STEP, stamp } from '../../components/utils';
 import { sellerApi } from './services/sellerApi';
+import type { CategoriaApi, ConfigurarTiendaPayload } from './services/sellerApi';
 import { extractNestErrorMessage } from '../utils/nestError';
 
 /* El panel del vendedor muestra la tienda SEL-001 en modo demo local */
@@ -76,31 +77,57 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
   const [apiProfile, setApiProfile] = useState<PerfilVendedor | null>(null);
   const [apiProducts, setApiProducts] = useState<Producto[] | null>(null);
   const [apiStories, setApiStories] = useState<SolicitudHistoriaProducto[] | null>(null);
+  // 'demo' sin sesión (datos de ejemplo); con sesión: 'cargando' → 'sin-tienda' o 'lista'.
+  const [cuenta, setCuenta] = useState<EstadoCuentaVendedor>(() =>
+    hasAuthToken() ? 'cargando' : 'demo',
+  );
+  const [miTienda, setMiTienda] = useState<Tienda | null>(null);
+  const [categoriasApi, setCategoriasApi] = useState<CategoriaApi[] | null>(null);
+
+  const cargarDatosVendedor = useCallback(async () => {
+    const [perfilRes, productosRes, historiasRes] = await Promise.all([
+      sellerApi.getPerfil(),
+      sellerApi.getProductos(),
+      sellerApi.getHistorias(),
+    ]);
+    return { perfilRes, productosRes, historiasRes };
+  }, []);
 
   // Sincronización inicial con el backend NestJS si existe sesión JWT activa
   useEffect(() => {
     if (!hasAuthToken()) return;
     let cancelled = false;
 
-    Promise.all([
-      sellerApi.getPerfil(),
-      sellerApi.getProductos(),
-      sellerApi.getHistorias(),
-    ])
-      .then(([perfilRes, productosRes, historiasRes]) => {
+    (async () => {
+      try {
+        const [mi, categorias] = await Promise.all([
+          sellerApi.getMiTienda(),
+          sellerApi.getCategorias(),
+        ]);
+        if (cancelled) return;
+        setCategoriasApi(categorias);
+        setMiTienda(mi.tienda);
+        if (!mi.configurada) {
+          setCuenta('sin-tienda');
+          return;
+        }
+        const { perfilRes, productosRes, historiasRes } = await cargarDatosVendedor();
         if (cancelled) return;
         setApiProfile(perfilRes);
         setApiProducts(productosRes.map(paraVista));
         setApiStories(historiasRes);
-      })
-      .catch((err) => {
-        if (!cancelled) notify(extractNestErrorMessage(err), 'error');
-      });
+        setCuenta('lista');
+      } catch (err) {
+        if (cancelled) return;
+        notify(extractNestErrorMessage(err), 'error');
+        setCuenta('demo');
+      }
+    })();
 
     return () => {
       cancelled = true;
     };
-  }, [notify]);
+  }, [notify, cargarDatosVendedor]);
 
   // Vista del vendedor (prioriza datos reales del backend cuando están cargados)
   const vendor = platform.vendors.find((v) => v.id === SELLER_ID)!;
@@ -148,7 +175,30 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     changeRequests,
     profileRequests,
     publicProfile: vendor.catalogId ? platform.publicSeller(vendor.catalogId) : undefined,
-    categories: platform.categories.filter((c) => c.activa).map((c) => c.nombre),
+    categories: categoriasApi
+      ? categoriasApi.map((c) => c.nombre)
+      : platform.categories.filter((c) => c.activa).map((c) => c.nombre),
+    categoriasDesdeApi: categoriasApi !== null,
+    cuenta,
+    miTienda,
+    categoriasApi: categoriasApi ?? [],
+
+    configurarTienda: async (datos: ConfigurarTiendaPayload) => {
+      try {
+        const mi = await sellerApi.configurarTienda(datos);
+        setMiTienda(mi.tienda);
+        const { perfilRes, productosRes, historiasRes } = await cargarDatosVendedor();
+        setApiProfile(perfilRes);
+        setApiProducts(productosRes.map(paraVista));
+        setApiStories(historiasRes);
+        setCuenta('lista');
+        notify('¡Listo! Tu tienda fue enviada a revisión. Mientras tanto puedes preparar tus productos.');
+        return true;
+      } catch (err) {
+        notify(extractNestErrorMessage(err), 'error');
+        return false;
+      }
+    },
 
     notify,
 
@@ -191,6 +241,13 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
 
     saveProduct: async (form, editingId, asDraft) => {
       const fields = fromForm(form);
+      // Con la API, la categoría se envía por su ID real; 'cat-general' si no se eligió ninguna.
+      // Si es la categoría que el producto ya tenía (aunque el admin la haya desactivado), se conserva su ID.
+      const actual = editingId ? products.find((p) => p.id === editingId) : undefined;
+      const idCategoria = (nombre?: string) =>
+        categoriasApi?.find((c) => c.nombre === nombre)?.id
+        ?? (actual && actual.categoriaNombre === nombre ? actual.categoriaId : undefined)
+        ?? 'cat-general';
       const estado = asDraft ? 'BORRADOR' : 'PENDIENTE_REVISION';
 
       if (hasAuthToken()) {
@@ -203,6 +260,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
               precio: fields.precio!,
               tarifaIva: fields.tarifaIva,
               categoriaNombre: fields.categoriaNombre,
+              categoriaId: idCategoria(fields.categoriaNombre),
               tipo: fields.tipo!,
               stock: fields.stock,
               unidadMedida: fields.unidadMedida,
@@ -237,6 +295,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
               precio: fields.precio!,
               tarifaIva: fields.tarifaIva,
               categoriaNombre: fields.categoriaNombre,
+              categoriaId: idCategoria(fields.categoriaNombre),
               tipo: fields.tipo!,
               stock: fields.stock,
               unidadMedida: fields.unidadMedida,

@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useSeller } from './sellerContext';
+import { ConfigurarTiendaPage } from './ConfigurarTiendaPage';
 import { BrandInline, Container } from '../../components/ui';
 import { ViewSwitcher } from '../../components/ViewSwitcher';
 
@@ -23,11 +24,14 @@ const SECTION_TITLES: Record<string, string> = {
 };
 
 export const SellerLayout = () => {
-  const { profile, orders, storeOpen, setStoreOpen } = useSeller();
+  const { profile, orders, storeOpen, setStoreOpen, cuenta, miTienda } = useSeller();
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(isDesktop);
 
+  // Mientras no hay tienda configurada no se muestra el perfil de ejemplo.
+  const sinTienda = cuenta === 'cargando' || cuenta === 'sin-tienda';
+  const nombreTienda = sinTienda ? 'Tu tienda' : profile.nombreComercial ?? profile.nombreCompleto;
   const pending = orders.filter((o) => o.estadoPedido === 'PENDIENTE').length;
   const current = SECTION_TITLES[pathname.split('/')[2] ?? 'resumen'] ?? 'Panel del vendedor';
 
@@ -94,10 +98,10 @@ export const SellerLayout = () => {
 
         <Link to="/vendedor/perfil" onClick={closeOnMobile} className="mx-4 mb-2 flex items-center gap-3 rounded-2xl bg-[#F7F3E8] p-3 transition hover:bg-[#DCE8D2]/60">
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#4F6F52] text-base font-bold text-[#F7F3E8]">
-            {profile.nombreCompleto.charAt(0).toUpperCase()}
+            {nombreTienda.charAt(0).toUpperCase()}
           </span>
           <div className="min-w-0">
-            <p className="truncate text-sm font-bold text-[#2F3A2F]">{profile.nombreComercial ?? profile.nombreCompleto}</p>
+            <p className="truncate text-sm font-bold text-[#2F3A2F]">{nombreTienda}</p>
             <p className="flex items-center gap-1.5 text-xs text-[#6B7A6B]">
               <span className={`h-2 w-2 rounded-full ${storeOpen ? 'bg-[#4F6F52]' : 'bg-[#B4533C]'}`} />
               {storeOpen ? 'Tienda abierta' : 'Tienda cerrada'}
@@ -192,7 +196,25 @@ export const SellerLayout = () => {
         </header>
 
         <Container className="pt-5 sm:pt-8">
-          <Outlet />
+          {cuenta === 'cargando' ? (
+            <p role="status" className="py-16 text-center text-sm text-[#6B7A6B]">Cargando tu tienda…</p>
+          ) : cuenta === 'sin-tienda' ? (
+            <ConfigurarTiendaPage />
+          ) : (
+            <>
+              {miTienda && miTienda.estado !== 'aprobado' && (
+                <div role="status" className={`mb-5 flex items-start gap-3 rounded-2xl px-4 py-3 text-sm ${miTienda.estado === 'suspendido' ? 'bg-[#F2D9D0] text-[#9A3F2A]' : 'bg-[#F6E7C1] text-[#7A5A12]'}`}>
+                  <Store className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    {miTienda.estado === 'suspendido'
+                      ? 'Tu tienda está suspendida por la administración: tus productos no se muestran y no puedes publicar ni editar. Escríbele a soporte para resolverlo.'
+                      : 'Tu tienda está en revisión. Ya puedes preparar tus productos; se mostrarán a los compradores cuando la administración apruebe tu tienda y cada producto.'}
+                  </span>
+                </div>
+              )}
+              <Outlet />
+            </>
+          )}
         </Container>
 
         <footer className="mt-12 border-t border-[#2F3A2F]/10 py-6 text-center text-xs text-[#2F3A2F]/50">

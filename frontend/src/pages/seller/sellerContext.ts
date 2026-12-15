@@ -1,13 +1,22 @@
 import { createContext, useContext } from 'react';
 import type {
   PerfilVendedor, Pedido, PlanSuscripcion, Producto, SolicitudActualizacionPerfil,
-  SolicitudHistoriaProducto, SuscripcionVendedor,
+  SolicitudHistoriaProducto, SuscripcionVendedor, Tienda,
 } from '../../types';
+import type { CategoriaApi, ConfigurarTiendaPayload } from './services/sellerApi';
 import type { Seller } from '../buyer/catalog';
 import type { ProfileRequest, PublicProfileChanges } from '../../platform/platformData';
 import type { ProductForm, SellerSettings } from './sellerData';
 
 export type ChangeField = SolicitudActualizacionPerfil['campoAModificar'];
+
+/**
+ * - demo: sin sesión, el panel muestra datos de ejemplo.
+ * - cargando: consultando al backend.
+ * - sin-tienda: vendedor recién registrado que aún no configura su negocio.
+ * - lista: perfil y tienda creados (la tienda puede estar pendiente, aprobada o suspendida).
+ */
+export type EstadoCuentaVendedor = 'demo' | 'cargando' | 'sin-tienda' | 'lista';
 
 export interface SellerContextValue {
   profile: PerfilVendedor;
@@ -24,6 +33,14 @@ export interface SellerContextValue {
   publicProfile?: Seller;
   /** Categorías activas definidas por el administrador */
   categories: string[];
+  /** true si las categorías vienen de la API (el vendedor solo puede elegir una de la lista) */
+  categoriasDesdeApi: boolean;
+  categoriasApi: CategoriaApi[];
+  cuenta: EstadoCuentaVendedor;
+  /** Tienda del vendedor en el backend (null en modo demo o sin configurar) */
+  miTienda: Tienda | null;
+  /** Crea perfil fiscal y tienda (pendiente de aprobación). Devuelve false si falló. */
+  configurarTienda: (datos: ConfigurarTiendaPayload) => Promise<boolean>;
 
   notify: (message: string, tone?: 'ok' | 'error') => void;
   setStoreOpen: (open: boolean) => void;
