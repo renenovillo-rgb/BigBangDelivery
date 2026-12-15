@@ -9,7 +9,6 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import {
   DataSource,
-  In,
   Repository,
   type EntityManager,
   type FindOptionsSelect,
@@ -21,6 +20,7 @@ import { Pedido } from '../../entities/pedido.entity';
 import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity';
 import { User, type EstadoUsuario } from '../users/entities/user.entity';
 import { DetallePedido } from '../../entities/detalle-pedido.entity';
+import { reponerStock } from '../pedidos/inventario';
 import { ProductoEntity, EstadoProducto, TipoItem } from '../seller/entities/product.entity';
 import { hoyEnEcuador } from '../catalogo/catalogo-visibilidad';
 import type { DecisionModeracion } from './dto/moderar-producto.dto';
@@ -145,14 +145,6 @@ export class AdminPanelService {
     return this.tiendasConVendedor().where('t.id = :id', { id }).getOne();
   }
 
-  /**
-   * Reactiva un producto agotado cuando vuelve a tener stock disponible.
-   */
-  private estadoTrasReponer(estadoActual: EstadoProducto, stock: number): EstadoProducto | null {
-    if (stock <= 0) return null;
-    if (estadoActual !== EstadoProducto.AGOTADO) return null;
-    return EstadoProducto.PUBLICADO;
-  }
 
   // ───────────────────────── Dashboard ─────────────────────────
 
@@ -457,35 +449,11 @@ export class AdminPanelService {
       // No se marca 'reembolsado' sin reembolso real en la pasarela: se informa que está pendiente.
       const requiereReembolso = pedido.estadoPago === 'pagado';
       pedido.estadoPedido = 'CANCELADO';
+      pedido.canceladoPor = 'admin';
       await manager.save(pedido);
 
       const detalles = await manager.find(DetallePedido, { where: { pedidoId: id } });
-
-      // Se agregan cantidades por producto (líneas repetidas) y se bloquea en orden estable de id.
-      const cantidades = new Map<string, number>();
-      for (const detalle of detalles) {
-        if (detalle.productoId && detalle.cantidad > 0) {
-          cantidades.set(detalle.productoId, (cantidades.get(detalle.productoId) ?? 0) + detalle.cantidad);
-        }
-      }
-
-      let productosRepuestos = 0;
-      if (cantidades.size > 0) {
-        const productos = await manager.find(ProductoEntity, {
-          where: { id: In(Array.from(cantidades.keys())) },
-          lock: { mode: 'pessimistic_write' },
-          order: { id: 'ASC' },
-        });
-
-        for (const producto of productos) {
-          if (producto.stock === null || producto.stock === undefined) continue; // stock ilimitado
-          producto.stock += cantidades.get(producto.id) ?? 0;
-          const nuevoEstado = this.estadoTrasReponer(producto.estado, producto.stock);
-          if (nuevoEstado) producto.estado = nuevoEstado;
-          productosRepuestos++;
-        }
-        await manager.save(productos);
-      }
+      const productosRepuestos = await reponerStock(manager, detalles);
 
       await this.auditar(
         adminId,

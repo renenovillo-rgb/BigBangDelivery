@@ -5,14 +5,20 @@ import {
   CreateDateColumn,
   UpdateDateColumn,
   ManyToOne,
+  OneToMany,
   JoinColumn,
 } from 'typeorm';
+import { DetallePedido } from './detalle-pedido.entity';
 import { Tienda } from './tienda.entity';
 import { User } from '../modules/users/entities/user.entity';
 import { ColumnNumericTransformer } from '../common/transformers/numeric.transformer';
 
 export type EstadoPedido = 'PENDIENTE' | 'CONFIRMADO' | 'EN_PREPARACION' | 'LISTO' | 'COMPLETADO' | 'CANCELADO';
 export type EstadoPago = 'pendiente' | 'pagado' | 'rechazado' | 'reembolsado';
+/** Sin pasarela de pagos, solo se aceptan medios que no requieren datos de tarjeta. */
+export const MEDIOS_PAGO = ['transferencia', 'efectivo'] as const;
+export type MedioPago = (typeof MEDIOS_PAGO)[number];
+export type CanceladoPor = 'comprador' | 'vendedor' | 'admin';
 
 @Entity('pedidos')
 export class Pedido {
@@ -25,14 +31,15 @@ export class Pedido {
   @Column({ name: 'tienda_id' })
   tiendaId: string;
 
-  @ManyToOne(() => Tienda, { onDelete: 'CASCADE' })
+  // RESTRICT: el historial de pedidos es contable y no se borra con la tienda o el usuario.
+  @ManyToOne(() => Tienda, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'tienda_id' })
   tienda: Tienda;
 
   @Column({ name: 'comprador_id' })
   compradorId: string;
 
-  @ManyToOne(() => User, { onDelete: 'CASCADE' })
+  @ManyToOne(() => User, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'comprador_id' })
   comprador: User;
 
@@ -82,6 +89,19 @@ export class Pedido {
     default: 'pendiente',
   })
   estadoPago: EstadoPago;
+
+  /** Indicaciones del comprador para el vendedor. */
+  @Column({ type: 'text', nullable: true })
+  notas: string | null;
+
+  @Column({ name: 'motivo_cancelacion', type: 'text', nullable: true })
+  motivoCancelacion: string | null;
+
+  @Column({ name: 'cancelado_por', type: 'varchar', length: 20, nullable: true })
+  canceladoPor: CanceladoPor | null;
+
+  @OneToMany(() => DetallePedido, (detalle) => detalle.pedido)
+  items?: DetallePedido[];
 
   @CreateDateColumn({ name: 'fecha_creacion' })
   fechaCreacion: Date;
