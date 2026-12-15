@@ -8,6 +8,7 @@ import {
   JoinColumn,
 } from 'typeorm';
 import { PerfilVendedorEntity } from './perfil-vendedor.entity';
+import { User } from '../../users/entities/user.entity';
 import { Expose } from 'class-transformer';
 
 export enum TipoItem {
@@ -96,6 +97,24 @@ export class ProductoEntity {
 
   @Column({ name: 'motivo_rechazo', type: 'text', nullable: true })
   motivoRechazo: string;
+
+  /**
+   * Pausa del vendedor: oculta un producto ya aprobado sin perder la aprobación.
+   * Al quitar la pausa vuelve al catálogo sin pasar otra vez por revisión.
+   */
+  @Column({ type: 'boolean', default: false })
+  pausado: boolean;
+
+  /** Administrador que hizo la última revisión (aprobó, rechazó o retiró) y cuándo. */
+  @Column({ name: 'revisado_por', type: 'uuid', nullable: true })
+  revisadoPor: string | null;
+
+  @ManyToOne(() => User, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'revisado_por' })
+  revisor?: User | null;
+
+  @Column({ name: 'fecha_revision', type: 'timestamptz', nullable: true })
+  fechaRevision: Date | null;
 
   // Campos para ítems físicos (PERECIBLE y NO_PERECIBLE)
   @Column({ type: 'int', nullable: true })

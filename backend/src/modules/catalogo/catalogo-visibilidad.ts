@@ -8,7 +8,7 @@ export function hoyEnEcuador(ahora: Date = new Date()): string {
 
 /**
  * Regla única de qué productos puede ver el comprador. Un producto es visible solo si:
- * - está PUBLICADO;
+ * - está PUBLICADO (aprobado por el administrador) y el vendedor no lo pausó;
  * - su vendedor tiene una tienda aprobada y su cuenta está activa;
  * - su categoría no está desactivada (las categorías sin registro, como 'cat-general', no bloquean);
  * - no está vencido (perecibles) ni agotado (stock 0).
@@ -26,6 +26,7 @@ export function aplicarFiltroCatalogoPublico(
 ): SelectQueryBuilder<ProductoEntity> {
   return qb
     .andWhere(`${alias}.estado = :estadoPublicado`, { estadoPublicado: EstadoProducto.PUBLICADO })
+    .andWhere(`${alias}.pausado = false`)
     .andWhere(
       `EXISTS (
         SELECT 1

@@ -5,7 +5,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Not, Repository } from 'typeorm';
 import { PerfilVendedorEntity } from '../entities/perfil-vendedor.entity';
 import { EstadoProducto, ProductoEntity, TipoItem } from '../entities/product.entity';
 import { EstadoSolicitud, SolicitudPerfilEntity } from '../entities/solicitud-perfil.entity';
@@ -18,6 +18,31 @@ import { Tienda } from '../../../entities/tienda.entity';
 import { Categoria } from '../../../entities/categoria.entity';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Campos que el administrador revisó al aprobar el producto. Si el vendedor cambia
+ * alguno en un producto publicado, el producto vuelve a revisión.
+ * El resto (precio, stock, unidad, caducidad, almacenamiento, cupos) se cambia sin revisión.
+ */
+const CAMPOS_CON_REVISION = [
+  'nombre',
+  'descripcion',
+  'imagenUrl',
+  'categoriaId',
+  'categoriaNombre',
+  'tipo',
+  'tarifaIva',
+  'duracionServicio',
+  'modalidadServicio',
+] as const;
+
+/** Estados en los que el producto ya fue aprobado por el administrador. */
+const ESTADOS_APROBADOS: EstadoProducto[] = [EstadoProducto.PUBLICADO, EstadoProducto.AGOTADO];
+
+function normalizarCampo(valor: unknown): string {
+  if (valor === null || valor === undefined) return '';
+  return String(valor).trim();
+}
 
 
 @Injectable()
@@ -134,9 +159,9 @@ export class SellerService {
   async getProductos(usuarioId: string, tipo?: TipoItem, estado?: EstadoProducto) {
     const perfil = await this.getVendedorAutenticado(usuarioId);
 
-    const where: any = { vendedorId: perfil.id };
+    // Los productos eliminados (DESACTIVADO) solo se listan si se piden explícitamente.
+    const where: any = { vendedorId: perfil.id, estado: estado ?? Not(EstadoProducto.DESACTIVADO) };
     if (tipo) where.tipo = tipo;
-    if (estado) where.estado = estado;
 
     return this.productoRepo.find({
       where,
@@ -153,11 +178,12 @@ export class SellerService {
       this.validarFechaCaducidadVigente(dto.fechaCaducidad);
     }
 
+    const { borrador, ...campos } = dto;
     const nuevoProducto = this.productoRepo.create({
-      ...dto,
-      tarifaIva: dto.tarifaIva ?? 15,
+      ...campos,
+      tarifaIva: campos.tarifaIva ?? 15,
       vendedorId: perfil.id,
-      estado: EstadoProducto.PENDIENTE_REVISION,
+      estado: borrador ? EstadoProducto.BORRADOR : EstadoProducto.PENDIENTE_REVISION,
     });
 
     return this.productoRepo.save(nuevoProducto);
@@ -187,13 +213,85 @@ export class SellerService {
       this.validarFechaCaducidadVigente(fechaCaducidadFinal);
     }
 
-    // Si estaba rechazado y el vendedor lo corrige, vuelve a revisión sin despublicar los que ya estaban PUBLICADOS por cambios menores de precio/stock
-    if (producto.estado === EstadoProducto.RECHAZADO) {
-      producto.estado = EstadoProducto.PENDIENTE_REVISION;
+    const { borrador, ...campos } = dto;
+    const camposConRevision = this.camposConRevisionModificados(producto, campos);
+    Object.assign(producto, campos);
+    producto.estado = this.estadoTrasEditar(producto, borrador, camposConRevision);
+    if (producto.estado === EstadoProducto.PENDIENTE_REVISION) {
       producto.motivoRechazo = null as any;
+      producto.pausado = false;
+    }
+    return this.productoRepo.save(producto);
+  }
+
+  /** Campos con revisión cuyo valor realmente cambia (el frontend envía todos en cada edición). */
+  private camposConRevisionModificados(
+    producto: ProductoEntity,
+    cambios: Omit<UpdateProductDto, 'borrador'>,
+  ): string[] {
+    return CAMPOS_CON_REVISION.filter(
+      (campo) =>
+        cambios[campo] !== undefined &&
+        normalizarCampo(cambios[campo]) !== normalizarCampo(producto[campo]),
+    );
+  }
+
+  /**
+   * Estado del producto después de que el vendedor lo edita:
+   * - borrador o rechazado: vuelve a revisión, salvo que lo guarde como borrador;
+   * - en revisión: sigue en revisión (o vuelve a borrador si el vendedor lo retira);
+   * - publicado: sigue publicado si solo cambió precio, stock u otros datos menores;
+   *   si cambió algo que el administrador revisó, vuelve a revisión.
+   */
+  private estadoTrasEditar(
+    producto: ProductoEntity,
+    borrador: boolean | undefined,
+    camposConRevision: string[],
+  ): EstadoProducto {
+    switch (producto.estado) {
+      case EstadoProducto.BORRADOR:
+      case EstadoProducto.RECHAZADO:
+      case EstadoProducto.PENDIENTE_REVISION:
+        return borrador ? EstadoProducto.BORRADOR : EstadoProducto.PENDIENTE_REVISION;
+      case EstadoProducto.PUBLICADO:
+      case EstadoProducto.AGOTADO:
+        if (borrador) {
+          throw new BadRequestException(
+            'Un producto publicado no puede volver a borrador. Si quieres ocultarlo, usa "Pausar".',
+          );
+        }
+        return camposConRevision.length > 0 ? EstadoProducto.PENDIENTE_REVISION : producto.estado;
+      default:
+        throw new BadRequestException('Este producto fue eliminado y ya no se puede editar.');
+    }
+  }
+
+  /**
+   * Pausa o reanuda un producto aprobado. No pasa por revisión: el administrador ya lo aprobó.
+   */
+  async pausarProducto(usuarioId: string, productoId: string, pausado: boolean) {
+    const perfil = await this.getVendedorAutenticado(usuarioId);
+    const producto = await this.productoRepo.findOne({ where: { id: productoId } });
+
+    if (!producto) {
+      throw new NotFoundException('El producto o servicio no existe.');
+    }
+    if (producto.vendedorId !== perfil.id) {
+      throw new ForbiddenException('No tienes permisos para modificar este producto.');
+    }
+    if (!ESTADOS_APROBADOS.includes(producto.estado)) {
+      throw new BadRequestException(
+        'Solo se pueden pausar o reanudar productos ya aprobados por la administración.',
+      );
+    }
+    if (!pausado) {
+      await this.validarTiendaNoSuspendida(usuarioId);
+      if (producto.tipo === TipoItem.PERECIBLE) {
+        this.validarFechaCaducidadVigente(producto.fechaCaducidad);
+      }
     }
 
-    Object.assign(producto, dto);
+    producto.pausado = pausado;
     return this.productoRepo.save(producto);
   }
 
