@@ -100,9 +100,9 @@ tiendas.vendedor_id → usuarios.id
 | Tabla | Entidad (archivo) | Escribe | Lee |
 |---|---|---|---|
 | `usuarios` | `User` (`modules/users/entities/user.entity.ts`) | Registro (`POST /auth/registro`), admin cambia estado, seed | Login, validación del JWT, panel admin |
-| `perfiles_vendedor` | `PerfilVendedorEntity` (`modules/seller/entities`) | Solo el seed (ver problema P2) | Módulo vendedor, SRI |
-| `tiendas` | `Tienda` (`entities/tienda.entity.ts`) | Seed; admin cambia estado | Panel admin, vendedor (bloqueo por suspensión), catálogo |
-| `categorias` | `Categoria` (`entities/categoria.entity.ts`) | Panel admin, seed | Panel admin, vendedor, catálogo |
+| `perfiles_vendedor` | `PerfilVendedorEntity` (`modules/seller/entities`) | Vendedor al configurar su tienda (`POST /vendedor/tienda`), seed | Módulo vendedor, SRI |
+| `tiendas` | `Tienda` (`entities/tienda.entity.ts`) | Vendedor al configurar su tienda, seed; admin cambia estado | Panel admin, vendedor (bloqueo por suspensión), catálogo público (datos públicos de la tienda) |
+| `categorias` | `Categoria` (`entities/categoria.entity.ts`) | Panel admin, seed | Panel admin, vendedor, catálogo público (`GET /catalogo/categorias`) |
 | `productos` | `ProductoEntity` (`modules/seller/entities/product.entity.ts`) | Vendedor (`/vendedor/productos`, pausa), admin (moderación, devolver stock al cancelar), seed | Vendedor, admin (moderación y conteos), catálogo |
 | `producto_detalles` | `ProductoDetalle` | Nadie | Nadie |
 | `solicitudes_historia_producto` | `SolicitudHistoriaEntity` (`modules/seller/entities`) | Vendedor (`/vendedor/historias`) | Vendedor |
@@ -360,7 +360,9 @@ stateDiagram-v2
     suspendido --> aprobado: admin reactiva
 ```
 
-Hoy las tiendas solo se crean desde el seed (problema P2).
+**Cómo nace una tienda.** El vendedor se registra (solo se crea la fila en `usuarios`) y al entrar a su panel ve "Configura tu tienda". Con `POST /vendedor/tienda` se crean, en una sola transacción, su fila en `perfiles_vendedor` y su tienda en `pendiente`. Se hace una sola vez, y el RUC o la cédula no puede repetirse entre vendedores. `GET /vendedor/tienda` devuelve `{ configurada, perfil, tienda }`.
+
+Mientras la tienda está `pendiente`, el vendedor puede crear productos y el admin puede aprobarlos, pero no se ven en el catálogo hasta que la tienda también esté aprobada.
 
 ### Historia de producto
 
@@ -379,6 +381,18 @@ Está definida **una sola vez**, en `aplicarFiltroCatalogoPublico` (`backend/src
 3. su categoría no está desactivada (las categorías que no existen en la tabla, como `'cat-general'`, no lo bloquean);
 4. no está vencido (`fecha_caducidad` vacía o desde hoy en adelante, hora de Ecuador);
 5. no está agotado (`stock` vacío o mayor que 0).
+
+Endpoints públicos que la usan (no requieren sesión):
+
+- `GET /catalogo/productos?tipo=productos|servicios&categoriaId=&q=&tiendaId=&page=&limit=`. Devuelve `{ items, total, page, limit }`, con máximo 100 por página. `q` busca en el nombre del producto y de la tienda.
+- `GET /catalogo/productos/:id`. Devuelve 404 si el producto no es visible.
+- `GET /catalogo/categorias`. Devuelve las categorías activas.
+
+Solo exponen datos públicos de la tienda (nombre comercial, descripción, dirección, horario, logo, categoría y año de alta), nunca el RUC, el correo ni datos del usuario.
+
+### 6.2 Categoría de un producto
+
+`productos.categoria_id` es varchar sin FK (problema P10). Al crear o editar, el backend exige que el ID exista en `categorias` y esté activa, o que sea `'cat-general'` (sin categoría). `categoria_nombre` lo copia el servidor desde la tabla, sin importar lo que envíe el cliente.
 
 La regla **no cambia** el estado guardado del producto: al reactivar una tienda o categoría, sus productos vuelven a verse solos.
 
@@ -406,12 +420,11 @@ En la práctica no se borran usuarios: se cambia su `estado`.
 
 ## 7. Problemas conocidos
 
-Ordenados por cuánto afectan al trabajo del comprador. Cuando se resuelva alguno, quítenlo de aquí en el mismo pull request. (P5, "nadie aprueba productos", se resolvió con la moderación de productos.)
+Ordenados por cuánto afectan al trabajo del comprador. Cuando se resuelva alguno, quítenlo de aquí en el mismo pull request. (Ya resueltos: P2, "el registro de un vendedor no crea perfil ni tienda", con la configuración inicial de la tienda; y P5, "nadie aprueba productos", con la moderación de productos.)
 
 | # | Problema | Efecto | Propuesta |
 |---|---|---|---|
 | P1 | **Dos tablas de historias**: el vendedor escribe en `solicitudes_historia_producto` y el admin modera `historias_productos`. | Las historias del vendedor nunca llegan a moderación ni al comprador. | Quedarse con `solicitudes_historia_producto` (tiene FKs), apuntar el panel admin ahí y eliminar `historias_productos`. |
-| P2 | **El registro de un vendedor no crea perfil ni tienda.** Solo se crea la fila en `usuarios`. | Un vendedor nuevo no puede usar `/vendedor/*` (404) ni aparecer en el catálogo. Solo funciona el vendedor del seed. | Crear el perfil y la tienda (en `pendiente`) al registrarse como vendedor, o con un paso de "completar perfil". |
 | P3 | **Datos del vendedor duplicados** entre `tiendas` (enlazada al usuario) y `perfiles_vendedor` (enlazado a productos). | Hay que unir tres tablas para ir de un producto a su tienda; los datos (RUC, email) pueden quedar distintos. | A mediano plazo, que `tiendas` apunte a `perfiles_vendedor` o unificar ambas. |
 | P4 | El admin no tiene endpoints para `solicitudes_actualizacion_perfil`. | Los cambios de RUC que pide el vendedor quedan pendientes para siempre. | Endpoints de aprobación en el panel admin. |
 | P6 | `pedidos.comprador_id` y `pedidos.tienda_id` borran en cascada. | Borrar un usuario o una tienda borra su historial de compras, que puede ser necesario para la contabilidad o el SRI. | Cambiar a `RESTRICT` o `SET NULL`, y no borrar usuarios (solo desactivarlos). |
