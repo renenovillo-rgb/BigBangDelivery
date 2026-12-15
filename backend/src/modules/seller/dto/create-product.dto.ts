@@ -13,6 +13,7 @@ import {
   IsInt,
   ValidateIf,
   IsIn,
+  IsBoolean,
 } from 'class-validator';
 import { TipoItem, ModalidadServicio } from '../entities/product.entity';
 
@@ -103,4 +104,12 @@ export class CreateProductDto {
   )
   @MaxLength(500)
   imagenUrl?: string;
+
+  /**
+   * true: se guarda como BORRADOR (no lo revisa nadie ni se publica).
+   * false u omitido: se envía a revisión del administrador.
+   */
+  @IsOptional()
+  @IsBoolean()
+  borrador?: boolean;
 }

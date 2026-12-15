@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   DefaultValuePipe,
@@ -21,6 +22,8 @@ import { UpdateEstadoTiendaDto } from './dto/update-estado-tienda.dto';
 import { ModerarHistoriaDto } from './dto/moderar-historia.dto';
 import { CreateCategoriaDto, UpdateCategoriaDto } from './dto/categoria.dto';
 import { UpdateEstadoUsuarioDto } from './dto/update-estado-usuario.dto';
+import { ModerarProductoDto } from './dto/moderar-producto.dto';
+import { ESTADOS_MODERACION, type EstadoModeracion } from './admin-panel.service';
 
 // Declarada localmente (no importada) para ser segura con isolatedModules + emitDecoratorMetadata.
 interface AuthenticatedRequest {
@@ -131,6 +134,29 @@ export class AdminPanelController {
   @Patch('orders/:id/cancel')
   cancelarPedido(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedRequest) {
     return this.adminService.cancelarPedido(id, adminIdDe(req));
+  }
+
+  @Get('products')
+  getProductosModeracion(
+    @Query('estado', new DefaultValuePipe('PENDIENTE_REVISION')) estado: string,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit: number,
+  ) {
+    if (!(ESTADOS_MODERACION as readonly string[]).includes(estado)) {
+      throw new BadRequestException(
+        `estado debe ser uno de: ${ESTADOS_MODERACION.join(', ')}`,
+      );
+    }
+    return this.adminService.getProductosModeracion(estado as EstadoModeracion, page, limit);
+  }
+
+  @Patch('products/:id/moderate')
+  moderarProducto(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ModerarProductoDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.adminService.moderarProducto(id, dto.decision, dto.motivo, adminIdDe(req));
   }
 
   @Get('audit')

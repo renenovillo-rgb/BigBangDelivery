@@ -89,6 +89,9 @@ export const SellerProductsPage = () => {
 
   const atLimit = products.length >= plan.limiteProductos;
   const editing = editingId ? products.find((p) => p.id === editingId) : undefined;
+  // Ya aprobado por el admin (publicado, agotado o pausado): los cambios menores no pasan por revisión.
+  const editingAprobado =
+    editing?.estado === 'PUBLICADO' || editing?.estado === 'AGOTADO' || editing?.estado === 'DESACTIVADO';
 
   const openCreate = () => {
     if (atLimit) {
@@ -270,14 +273,18 @@ export const SellerProductsPage = () => {
           wide
           onClose={() => setFormOpen(false)}
           title={editing ? 'Editar publicación' : 'Nueva publicación'}
-          subtitle={editing?.estado === 'PUBLICADO'
-            ? 'Al guardar, volverá a revisión y se pausará hasta que el administrador la apruebe.'
+          subtitle={editingAprobado
+            ? 'Precio, stock, caducidad y cupos se actualizan al instante. Si cambias nombre, descripción, foto, categoría, tipo o IVA, volverá a revisión y no se mostrará hasta que el administrador la apruebe.'
             : 'El administrador la revisará antes de mostrarla a los compradores.'}
           footer={(
             <>
               <Button variant="secondary" onClick={() => setFormOpen(false)}>Cancelar</Button>
-              <Button variant="secondary" onClick={() => submit(true)}>Guardar borrador</Button>
-              <Button type="submit" form="product-form">{editing ? 'Guardar y enviar a revisión' : 'Enviar a revisión'}</Button>
+              {!editingAprobado && (
+                <Button variant="secondary" onClick={() => submit(true)}>Guardar borrador</Button>
+              )}
+              <Button type="submit" form="product-form">
+                {editingAprobado ? 'Guardar cambios' : editing ? 'Guardar y enviar a revisión' : 'Enviar a revisión'}
+              </Button>
             </>
           )}
         >

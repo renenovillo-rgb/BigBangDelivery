@@ -59,6 +59,14 @@ const fromForm = (f: ProductForm): Partial<Producto> => {
   };
 };
 
+/**
+ * El backend guarda la pausa aparte del estado (un producto pausado sigue aprobado).
+ * La vista del vendedor muestra los pausados como DESACTIVADO, que es su filtro "Pausados".
+ */
+const paraVista = (p: Producto): Producto => (p.pausado ? { ...p, estado: 'DESACTIVADO' } : p);
+
+const ESTADOS_EN_CATALOGO: Producto['estado'][] = ['PUBLICADO', 'AGOTADO', 'DESACTIVADO'];
+
 export const SellerProvider = ({ children }: { children: ReactNode }) => {
   const platform = usePlatform();
   const { notify, setProducts, setOrders, setStories, setFiscalRequests, setProfileRequests } = platform;
@@ -82,7 +90,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
       .then(([perfilRes, productosRes, historiasRes]) => {
         if (cancelled) return;
         setApiProfile(perfilRes);
-        setApiProducts(productosRes);
+        setApiProducts(productosRes.map(paraVista));
         setApiStories(historiasRes);
       })
       .catch((err) => {
@@ -188,6 +196,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
       if (hasAuthToken()) {
         try {
           if (editingId) {
+            const previo = products.find((p) => p.id === editingId);
             const updated = await sellerApi.updateProducto(editingId, {
               nombre: fields.nombre!,
               descripcion: fields.descripcion!,
@@ -203,8 +212,24 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
               modalidadServicio: fields.modalidadServicio,
               cuposDiarios: fields.cuposDiarios,
               imagenUrl: fields.imagenUrl,
+              borrador: asDraft,
             });
-            setApiProducts((prev) => (prev ?? []).map((p) => (p.id === editingId ? updated : p)));
+            setApiProducts((prev) =>
+              (prev ?? []).map((p) => (p.id === editingId ? paraVista(updated) : p)),
+            );
+            const estabaEnCatalogo = previo ? ESTADOS_EN_CATALOGO.includes(previo.estado) : false;
+            if (updated.estado === 'PENDIENTE_REVISION' && estabaEnCatalogo) {
+              notify(
+                'Cambiaste datos que revisa la administración (nombre, descripción, foto, categoría, tipo o IVA). El producto vuelve a revisión y no se mostrará hasta que lo aprueben.',
+              );
+            } else if (updated.estado === 'PENDIENTE_REVISION') {
+              notify('Enviado a revisión. Te avisaremos cuando se publique.');
+            } else if (updated.estado === 'BORRADOR') {
+              notify('Borrador guardado.');
+            } else {
+              notify('Publicación actualizada.');
+            }
+            return true;
           } else {
             const created = await sellerApi.createProducto({
               nombre: fields.nombre!,
@@ -221,10 +246,11 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
               modalidadServicio: fields.modalidadServicio,
               cuposDiarios: fields.cuposDiarios,
               imagenUrl: fields.imagenUrl,
+              borrador: asDraft,
             });
-            setApiProducts((prev) => [created, ...(prev ?? [])]);
+            setApiProducts((prev) => [paraVista(created), ...(prev ?? [])]);
           }
-          notify(editingId ? 'Publicación actualizada.' : 'Enviado a revisión. Te avisaremos cuando se publique.');
+          notify(asDraft ? 'Borrador guardado.' : 'Enviado a revisión. Te avisaremos cuando se publique.');
           return true;
         } catch (err) {
           notify(extractNestErrorMessage(err), 'error');
@@ -277,10 +303,26 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
       if (target) notify(`“${target.nombre}” eliminado.`);
     },
 
-    togglePublished: (id) => {
+    togglePublished: async (id) => {
       const target = products.find((p) => p.id === id);
       if (!target) return;
       const pausing = target.estado === 'PUBLICADO' || target.estado === 'AGOTADO';
+
+      if (hasAuthToken() && apiProducts) {
+        try {
+          const updated = await sellerApi.pausarProducto(id, pausing);
+          setApiProducts((prev) => (prev ?? []).map((p) => (p.id === id ? paraVista(updated) : p)));
+          notify(
+            pausing
+              ? `“${target.nombre}” pausado: ya no se muestra a los compradores.`
+              : `“${target.nombre}” visible de nuevo.`,
+          );
+        } catch (err) {
+          notify(extractNestErrorMessage(err), 'error');
+        }
+        return;
+      }
+
       const updater = (prev: Producto[]) =>
         prev.map((p) => {
           if (p.id !== id) return p;

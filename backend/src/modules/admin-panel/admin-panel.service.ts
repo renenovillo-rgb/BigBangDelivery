@@ -21,7 +21,9 @@ import { Pedido } from '../../entities/pedido.entity';
 import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity';
 import { User, type EstadoUsuario } from '../users/entities/user.entity';
 import { DetallePedido } from '../../entities/detalle-pedido.entity';
-import { ProductoEntity, EstadoProducto } from '../seller/entities/product.entity';
+import { ProductoEntity, EstadoProducto, TipoItem } from '../seller/entities/product.entity';
+import { hoyEnEcuador } from '../catalogo/catalogo-visibilidad';
+import type { DecisionModeracion } from './dto/moderar-producto.dto';
 import {
   AuditoriaAdmin,
   type AccionAuditoria,
@@ -31,6 +33,14 @@ import {
 const LIMITE_POR_DEFECTO = 100;
 const LIMITE_MAXIMO = 500;
 const OBSERVACIONES_MAX = 2000;
+
+/** Estados que el administrador puede listar en la moderación de productos. */
+export const ESTADOS_MODERACION = [
+  EstadoProducto.PENDIENTE_REVISION,
+  EstadoProducto.PUBLICADO,
+  EstadoProducto.RECHAZADO,
+] as const;
+export type EstadoModeracion = (typeof ESTADOS_MODERACION)[number];
 
 interface RegistroAuditoria {
   accion: AccionAuditoria;
@@ -62,6 +72,7 @@ export class AdminPanelService {
     @InjectRepository(SuscripcionVendedor) private suscripcionRepo: Repository<SuscripcionVendedor>,
     @InjectRepository(User) private userRepo: Repository<User>,
     @InjectRepository(AuditoriaAdmin) private auditoriaRepo: Repository<AuditoriaAdmin>,
+    @InjectRepository(ProductoEntity) private productoRepo: Repository<ProductoEntity>,
     private dataSource: DataSource,
   ) {}
 
@@ -146,13 +157,21 @@ export class AdminPanelService {
   // ───────────────────────── Dashboard ─────────────────────────
 
   async getDashboardStats() {
-    const [totalUsuarios, tiendasPendientes, historiasPendientes, totalPedidos] = await Promise.all([
-      this.userRepo.count(),
-      this.tiendaRepo.count({ where: { estado: 'pendiente' } }),
-      this.historiaRepo.count({ where: { estado: 'EN_REVISION' } }),
-      this.pedidoRepo.count(),
-    ]);
-    return { totalUsuarios, tiendasPendientes, historiasPendientes, totalPedidos };
+    const [totalUsuarios, tiendasPendientes, historiasPendientes, totalPedidos, productosPendientes] =
+      await Promise.all([
+        this.userRepo.count(),
+        this.tiendaRepo.count({ where: { estado: 'pendiente' } }),
+        this.historiaRepo.count({ where: { estado: 'EN_REVISION' } }),
+        this.pedidoRepo.count(),
+        this.productoRepo.count({ where: { estado: EstadoProducto.PENDIENTE_REVISION } }),
+      ]);
+    return {
+      totalUsuarios,
+      tiendasPendientes,
+      historiasPendientes,
+      totalPedidos,
+      productosPendientes,
+    };
   }
 
   // ───────────────────────── Tiendas ─────────────────────────
@@ -498,6 +517,110 @@ export class AdminPanelService {
       requiereReembolso: resultado.requiereReembolso,
       pedido: resultado.pedido,
     };
+  }
+
+  // ───────────────────────── Moderación de productos ─────────────────────────
+
+  /**
+   * Productos para moderar, con su vendedor y tienda. Los pendientes salen del más
+   * antiguo al más reciente (cola de revisión); el resto, del más reciente.
+   */
+  async getProductosModeracion(
+    estado: EstadoModeracion = EstadoProducto.PENDIENTE_REVISION,
+    page = 1,
+    limit = LIMITE_POR_DEFECTO,
+  ) {
+    const { skip, take } = this.paginacion(page, limit);
+    const orden = estado === EstadoProducto.PENDIENTE_REVISION ? 'ASC' : 'DESC';
+    return this.productoRepo
+      .createQueryBuilder('p')
+      .innerJoin('p.vendedor', 'pv')
+      .addSelect(['pv.id', 'pv.nombreComercial', 'pv.nombreCompleto'])
+      .leftJoinAndMapOne('p.tienda', Tienda, 't', 't.vendedorId = pv.usuarioId')
+      .where('p.estado = :estado', { estado })
+      .orderBy('p.fechaActualizacion', orden)
+      .addOrderBy('p.id', 'ASC')
+      .skip(skip)
+      .take(take)
+      .getMany();
+  }
+
+  /**
+   * Aprobar publica un producto en revisión. Rechazar devuelve al vendedor uno en revisión,
+   * o retira del catálogo uno ya publicado; en ambos casos exige un motivo que ve el vendedor.
+   */
+  async moderarProducto(
+    id: string,
+    decision: DecisionModeracion,
+    motivo: string | undefined,
+    adminId: string,
+  ) {
+    const motivoLimpio = motivo?.trim() || undefined;
+    if (decision === 'RECHAZAR' && !motivoLimpio) {
+      throw new BadRequestException('Debe indicar el motivo del rechazo');
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      const producto = await manager.findOne(ProductoEntity, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!producto) {
+        throw new NotFoundException(`Producto con ID ${id} no encontrado`);
+      }
+
+      const estadoAnterior = producto.estado;
+      if (decision === 'APROBAR') {
+        if (estadoAnterior !== EstadoProducto.PENDIENTE_REVISION) {
+          throw new ConflictException('Solo se pueden aprobar productos que están en revisión');
+        }
+        if (
+          producto.tipo === TipoItem.PERECIBLE &&
+          producto.fechaCaducidad &&
+          producto.fechaCaducidad < hoyEnEcuador()
+        ) {
+          throw new BadRequestException(
+            'No se puede aprobar un producto perecible vencido. Recházalo para que el vendedor actualice la fecha.',
+          );
+        }
+        producto.estado = EstadoProducto.PUBLICADO;
+        producto.motivoRechazo = null as unknown as string;
+      } else {
+        const rechazable: EstadoProducto[] = [
+          EstadoProducto.PENDIENTE_REVISION,
+          EstadoProducto.PUBLICADO,
+          EstadoProducto.AGOTADO,
+        ];
+        if (!rechazable.includes(estadoAnterior)) {
+          throw new ConflictException(
+            'Solo se pueden rechazar productos en revisión o retirar productos publicados',
+          );
+        }
+        producto.estado = EstadoProducto.RECHAZADO;
+        producto.motivoRechazo = motivoLimpio!;
+        producto.pausado = false;
+      }
+      producto.revisadoPor = adminId;
+      producto.fechaRevision = new Date();
+      const guardado = await manager.save(producto);
+
+      await this.auditar(
+        adminId,
+        {
+          accion: 'PRODUCTO_MODERADO',
+          entidad: 'producto',
+          entidadId: id,
+          detalle: {
+            decision,
+            estadoAnterior,
+            estado: guardado.estado,
+            ...(motivoLimpio ? { motivo: motivoLimpio } : {}),
+          },
+        },
+        manager,
+      );
+      return guardado;
+    });
   }
 
   // ───────────────────────── Auditoría ─────────────────────────

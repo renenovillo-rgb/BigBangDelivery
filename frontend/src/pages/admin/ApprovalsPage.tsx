@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { BookOpen, ClipboardCheck, Clock, RefreshCw, Store, UserRound } from 'lucide-react';
+import { BookOpen, ClipboardCheck, Clock, Package, RefreshCw, Store, UserRound } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { adminService, type AdminTienda } from '../../services/admin.service';
+import {
+  adminService,
+  type AdminProducto,
+  type AdminTienda,
+} from '../../services/admin.service';
 import type { SolicitudHistoriaProducto } from '../../types';
 import { useAdminOutletContext } from './components/context';
 import { isPendingStory } from './components/labels';
-import { Avatar, ReviewActions, StoryReviewCard } from './components/parts';
+import { Avatar, ProductReviewCard, ReviewActions, StoryReviewCard } from './components/parts';
 import {
   Button,
   Card,
   Chip,
+  ConfirmModal,
   EmptyState,
   FeedbackBanner,
   LinkButton,
@@ -25,7 +30,8 @@ import {
   prettyStamp,
 } from './components/utils';
 
-type Tab = 'tiendas' | 'historias' | 'perfiles';
+type Tab = 'productos' | 'tiendas' | 'historias' | 'perfiles';
+type VistaProductos = 'revision' | 'publicados';
 
 interface TabConfig {
   id: Tab;
@@ -36,6 +42,12 @@ interface TabConfig {
 }
 
 const TABS: TabConfig[] = [
+  {
+    id: 'productos',
+    label: 'Productos en revisión',
+    icon: Package,
+    empty: 'No hay productos esperando revisión en este momento.',
+  },
   {
     id: 'tiendas',
     label: 'Tiendas pendientes',
@@ -62,6 +74,9 @@ export const ApprovalsPage = () => {
   const [params, setParams] = useSearchParams();
   const [tiendas, setTiendas] = useState<AdminTienda[]>([]);
   const [historias, setHistorias] = useState<SolicitudHistoriaProducto[]>([]);
+  const [productosEnRevision, setProductosEnRevision] = useState<AdminProducto[]>([]);
+  const [productosPublicados, setProductosPublicados] = useState<AdminProducto[] | null>(null);
+  const [aRetirar, setARetirar] = useState<AdminProducto | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(
@@ -71,12 +86,15 @@ export const ApprovalsPage = () => {
   const reloadQueue = useCallback(async () => {
     setLoading(true);
     try {
-      const [tiendasData, historiasData] = await Promise.all([
+      const [tiendasData, historiasData, productosData] = await Promise.all([
         adminService.getTiendas(),
         adminService.getHistorias(),
+        adminService.getProductosModeracion('PENDIENTE_REVISION'),
       ]);
       setTiendas(tiendasData);
       setHistorias(historiasData);
+      setProductosEnRevision(productosData);
+      setProductosPublicados(null);
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -91,13 +109,15 @@ export const ApprovalsPage = () => {
     let cancelled = false;
     const init = async () => {
       try {
-        const [tiendasData, historiasData] = await Promise.all([
+        const [tiendasData, historiasData, productosData] = await Promise.all([
           adminService.getTiendas(),
           adminService.getHistorias(),
+          adminService.getProductosModeracion('PENDIENTE_REVISION'),
         ]);
         if (cancelled) return;
         setTiendas(tiendasData);
         setHistorias(historiasData);
+        setProductosEnRevision(productosData);
       } catch (err) {
         if (!cancelled) {
           setFeedback({
@@ -131,6 +151,7 @@ export const ApprovalsPage = () => {
   );
 
   const counts: Record<Tab, number> = {
+    productos: productosEnRevision.length,
     tiendas: pendingStores.length,
     historias: pendingStories.length,
     perfiles: 0,
@@ -139,11 +160,37 @@ export const ApprovalsPage = () => {
   const requested = params.get('tab') as Tab | null;
   const tab: Tab = TABS.some((item) => item.id === requested)
     ? (requested as Tab)
-    : pendingStores.length > 0
-      ? 'tiendas'
-      : pendingStories.length > 0
-        ? 'historias'
-        : 'tiendas';
+    : productosEnRevision.length > 0
+      ? 'productos'
+      : pendingStores.length > 0
+        ? 'tiendas'
+        : pendingStories.length > 0
+          ? 'historias'
+          : 'productos';
+  const vista: VistaProductos = params.get('vista') === 'publicados' ? 'publicados' : 'revision';
+
+  // Los publicados solo se cargan cuando el admin abre esa vista (para retirar productos).
+  useEffect(() => {
+    if (tab !== 'productos' || vista !== 'publicados' || productosPublicados !== null) return;
+    let cancelled = false;
+    adminService
+      .getProductosModeracion('PUBLICADO')
+      .then((data) => {
+        if (!cancelled) setProductosPublicados(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setProductosPublicados([]);
+          setFeedback({
+            type: 'error',
+            message: extractErrorMessage(err, 'No se pudieron cargar los productos publicados.'),
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, vista, productosPublicados]);
 
   const currentTab = TABS.find((item) => item.id === tab) ?? TABS[0];
 
@@ -210,15 +257,53 @@ export const ApprovalsPage = () => {
     }
   };
 
+  const handleProductDecision = async (
+    producto: AdminProducto,
+    decision: 'APROBAR' | 'RECHAZAR',
+    motivo?: string,
+  ) => {
+    setBusyId(producto.id);
+    setFeedback(null);
+    try {
+      await adminService.moderarProducto(producto.id, decision, motivo);
+      const retirado = decision === 'RECHAZAR' && producto.estado !== 'PENDIENTE_REVISION';
+      setProductosEnRevision((prev) => prev.filter((item) => item.id !== producto.id));
+      // La lista de publicados se vuelve a pedir la próxima vez que se abra.
+      setProductosPublicados((prev) =>
+        retirado && prev ? prev.filter((item) => item.id !== producto.id) : null,
+      );
+      setFeedback({
+        type: 'success',
+        message:
+          decision === 'APROBAR'
+            ? `“${producto.nombre}” fue aprobado y ya se muestra en el catálogo.`
+            : retirado
+              ? `“${producto.nombre}” fue retirado del catálogo. El vendedor verá el motivo.`
+              : `“${producto.nombre}” fue rechazado. El vendedor verá el motivo para corregirlo.`,
+      });
+      await refreshPendingCount();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: extractErrorMessage(err, 'No se pudo moderar el producto.'),
+      });
+    } finally {
+      setBusyId(null);
+      setARetirar(null);
+    }
+  };
+
   if (loading) {
     return <LoadingState label="Cargando aprobaciones pendientes…" />;
   }
+
+  const listaProductos = vista === 'publicados' ? productosPublicados ?? [] : productosEnRevision;
 
   return (
     <div className="space-y-5">
       <PageHeading
         title="Aprobaciones"
-        subtitle="Revisa las tiendas nuevas y las historias promocionales antes de su publicación."
+        subtitle="Revisa los productos, las tiendas nuevas y las historias antes de su publicación."
         action={
           <Button variant="secondary" size="sm" onClick={() => void reloadQueue()}>
             <RefreshCw className="h-4 w-4" /> Actualizar
@@ -254,6 +339,51 @@ export const ApprovalsPage = () => {
       </div>
 
       <div className="space-y-3">
+        {tab === 'productos' && (
+          <div className="flex gap-2">
+            <Chip
+              active={vista === 'revision'}
+              onClick={() => setParams({ tab: 'productos' })}
+              count={productosEnRevision.length}
+            >
+              En revisión
+            </Chip>
+            <Chip
+              active={vista === 'publicados'}
+              onClick={() => setParams({ tab: 'productos', vista: 'publicados' })}
+            >
+              Publicados
+            </Chip>
+          </div>
+        )}
+
+        {tab === 'productos' && vista === 'publicados' && productosPublicados === null && (
+          <LoadingState label="Cargando productos publicados…" />
+        )}
+
+        {tab === 'productos' &&
+          listaProductos.map((producto) => (
+            <ProductReviewCard
+              key={producto.id}
+              producto={producto}
+              busy={busyId === producto.id}
+              onApprove={(selected) => handleProductDecision(selected, 'APROBAR')}
+              onReject={(selected, reason) => handleProductDecision(selected, 'RECHAZAR', reason)}
+              onRetire={setARetirar}
+            />
+          ))}
+
+        {tab === 'productos' &&
+          vista === 'publicados' &&
+          productosPublicados !== null &&
+          productosPublicados.length === 0 && (
+            <EmptyState
+              icon={Package}
+              title="Sin productos publicados"
+              text="Aún no hay productos aprobados en el catálogo."
+            />
+          )}
+
         {tab === 'tiendas' &&
           pendingStores.map((tienda) => {
             const responsable = tienda.vendedor
@@ -315,9 +445,8 @@ export const ApprovalsPage = () => {
                     onApprove={() => handleStoreDecision(tienda, 'aprobado')}
                     onReject={(reason) => handleStoreDecision(tienda, 'suspendido', reason)}
                     reasonTitle={`Rechazar a “${tienda.nombreComercial}”`}
-                    reasonSubtitle="La tienda pasará a estado suspendido."
+                    reasonSubtitle="La tienda pasará a estado suspendido. El motivo queda en la bitácora."
                     reasonHint="Ej: el RUC no coincide con la actividad comercial registrada."
-                    requireReason={false}
                   />
                 </div>
               </Card>
@@ -350,10 +479,22 @@ export const ApprovalsPage = () => {
           />
         )}
 
-        {tab !== 'perfiles' && counts[tab] === 0 && (
+        {tab !== 'perfiles' && counts[tab] === 0 && !(tab === 'productos' && vista === 'publicados') && (
           <EmptyState icon={ClipboardCheck} title="Todo al día" text={currentTab.empty} />
         )}
       </div>
+
+      {aRetirar && (
+        <ConfirmModal
+          title={`Retirar “${aRetirar.nombre}”`}
+          text="El producto dejará de mostrarse en el catálogo y pasará a rechazado. El vendedor verá el motivo y, si lo corrige, volverá a revisión."
+          confirmLabel="Sí, retirar"
+          busy={busyId === aRetirar.id}
+          reason={{ placeholder: 'Ej: el precio publicado no corresponde a la presentación.' }}
+          onConfirm={(motivo) => handleProductDecision(aRetirar, 'RECHAZAR', motivo)}
+          onClose={() => setARetirar(null)}
+        />
+      )}
     </div>
   );
 };

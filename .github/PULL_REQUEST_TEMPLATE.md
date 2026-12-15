@@ -26,4 +26,5 @@ Marque con una X el módulo o área que fue modificada:
 - [ ] No modifiqué archivos ni configuraciones fuera del módulo asignado.
 - [ ] Si agregué variables de entorno, las actualicé en .env.example.
 - [ ] Probé la integración local con la base de datos PostgreSQL.
+- [ ] Si cambié una entidad, generé la migración (npm run migration:generate) y actualicé docs/base-de-datos.md.
 - [ ] Asigné al Líder Técnico (Programador 1) como revisor obligatorio.

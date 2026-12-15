@@ -1,5 +1,7 @@
 import type {
   EstadoPago,
+  EstadoProducto,
+  TipoItem,
   EstadoSuscripcion,
   EstadoTienda,
   EstadoUsuario,
@@ -70,6 +72,24 @@ export const STORY_STATUS: Record<NormalizedStoryStatus, StatusMeta> = {
   aprobada: { label: 'Aprobada', tone: 'green' },
   rechazada: { label: 'Rechazada', tone: 'red' },
 };
+
+export const PRODUCT_STATUS: Record<EstadoProducto, StatusMeta> = {
+  BORRADOR: { label: 'Borrador', tone: 'gray' },
+  PENDIENTE_REVISION: { label: 'En revisión', tone: 'amber' },
+  PUBLICADO: { label: 'Publicado', tone: 'green' },
+  RECHAZADO: { label: 'Rechazado', tone: 'red' },
+  AGOTADO: { label: 'Agotado', tone: 'gray' },
+  DESACTIVADO: { label: 'Eliminado', tone: 'gray' },
+};
+
+export const ITEM_TYPE_LABELS: Record<TipoItem, string> = {
+  PERECIBLE: 'Perecible',
+  NO_PERECIBLE: 'No perecible',
+  SERVICIO: 'Servicio',
+};
+
+export const getProductStatus = (estado?: string | null): StatusMeta =>
+  PRODUCT_STATUS[(estado ?? '') as EstadoProducto] ?? { label: estado || '—', tone: 'gray' };
 
 export const SUBSCRIPTION_STATUS: Record<EstadoSuscripcion, StatusMeta> = {
   activa: { label: 'Activa', tone: 'green' },

@@ -20,6 +20,7 @@ import { CreateProductDto } from '../dto/create-product.dto';
 import { CreateProfileRequestDto } from '../dto/create-profile-request.dto';
 import { SellerService } from '../service/seller.service';
 import { UpdateStoryRequestDto } from '../dto/update-story-request.dto';
+import { PausarProductoDto } from '../dto/pausar-producto.dto';
 
 
 @Controller('vendedor')
@@ -65,6 +66,15 @@ export class SellerController {
     @Body() dto: UpdateProductDto,
   ) {
     return this.sellerService.updateProducto(this.extractUserId(req), id, dto);
+  }
+
+  @Patch('productos/:id/pausa')
+  pausarProducto(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: PausarProductoDto,
+  ) {
+    return this.sellerService.pausarProducto(this.extractUserId(req), id, dto.pausado);
   }
 
   @Delete('productos/:id')

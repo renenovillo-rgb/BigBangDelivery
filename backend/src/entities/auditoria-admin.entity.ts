@@ -15,9 +15,16 @@ export type AccionAuditoria =
   | 'CATEGORIA_CREADA'
   | 'CATEGORIA_ACTUALIZADA'
   | 'USUARIO_ESTADO'
-  | 'PEDIDO_CANCELADO';
+  | 'PEDIDO_CANCELADO'
+  | 'PRODUCTO_MODERADO';
 
-export type EntidadAuditada = 'tienda' | 'historia' | 'categoria' | 'usuario' | 'pedido';
+export type EntidadAuditada =
+  | 'tienda'
+  | 'historia'
+  | 'categoria'
+  | 'usuario'
+  | 'pedido'
+  | 'producto';
 
 /**
  * Bitácora de acciones administrativas: quién hizo qué, sobre qué y cuándo.

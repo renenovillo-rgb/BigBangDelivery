@@ -37,7 +37,7 @@ export interface SellerContextValue {
   /** Devuelve false si no se pudo guardar (por ejemplo, límite del plan). */
   saveProduct: (form: ProductForm, editingId: string | null, asDraft: boolean) => boolean | Promise<boolean>;
   deleteProduct: (id: string) => void;
-  togglePublished: (id: string) => void;
+  togglePublished: (id: string) => void | Promise<void>;
   adjustStock: (id: string, delta: number) => void;
 
   addStory: (productId: string, historia: string, mediaUrl: string) => void;
