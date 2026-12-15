@@ -14,6 +14,10 @@ import { CreateProfileRequestDto } from '../dto/create-profile-request.dto';
 import { CreateProductDto } from '../dto/create-product.dto';
 import { UpdateProductDto } from '../dto/update-product.dto';
 import { CreateStoryRequestDto } from '../dto/create-story-request.dto';
+import { Tienda } from '../../../entities/tienda.entity';
+import { Categoria } from '../../../entities/categoria.entity';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 
 @Injectable()
@@ -27,7 +31,41 @@ export class SellerService {
     private readonly solicitudPerfilRepo: Repository<SolicitudPerfilEntity>,
     @InjectRepository(SolicitudHistoriaEntity)
     private readonly solicitudHistoriaRepo: Repository<SolicitudHistoriaEntity>,
+    @InjectRepository(Tienda)
+    private readonly tiendaRepo: Repository<Tienda>,
+    @InjectRepository(Categoria)
+    private readonly categoriaRepo: Repository<Categoria>,
   ) {}
+
+  /**
+   * Sanción del administrador: con la tienda suspendida el vendedor no puede crear ni
+   * editar productos (sí verlos y desactivarlos). Sus productos tampoco se muestran en
+   * el catálogo mientras dure la suspensión (ver aplicarFiltroCatalogoPublico).
+   */
+  private async validarTiendaNoSuspendida(usuarioId: string) {
+    const suspendida = await this.tiendaRepo.exists({
+      where: { vendedorId: usuarioId, estado: 'suspendido' },
+    });
+    if (suspendida) {
+      throw new ForbiddenException(
+        'Tu tienda está suspendida por la administración. No puedes crear ni editar productos hasta que sea reactivada.',
+      );
+    }
+  }
+
+  /** No se pueden asignar productos a una categoría que el administrador desactivó. */
+  private async validarCategoriaActiva(categoriaId?: string) {
+    // Las categorías por defecto ('cat-general') no son registros de la tabla categorias.
+    if (!categoriaId || !UUID_RE.test(categoriaId)) return;
+    const inactiva = await this.categoriaRepo.exists({
+      where: { id: categoriaId, activa: false },
+    });
+    if (inactiva) {
+      throw new BadRequestException(
+        'La categoría seleccionada está desactivada. Elige otra categoría.',
+      );
+    }
+  }
 
   /**
    * Método interno de seguridad: obtiene el perfil comercial asociado al usuario autenticado
@@ -108,6 +146,8 @@ export class SellerService {
 
   async createProducto(usuarioId: string, dto: CreateProductDto) {
     const perfil = await this.getVendedorAutenticado(usuarioId);
+    await this.validarTiendaNoSuspendida(usuarioId);
+    await this.validarCategoriaActiva(dto.categoriaId);
 
     if (dto.tipo === TipoItem.PERECIBLE) {
       this.validarFechaCaducidadVigente(dto.fechaCaducidad);
@@ -133,6 +173,11 @@ export class SellerService {
 
     if (producto.vendedorId !== perfil.id) {
       throw new ForbiddenException('No tienes permisos para modificar este producto.');
+    }
+
+    await this.validarTiendaNoSuspendida(usuarioId);
+    if (dto.categoriaId !== undefined && dto.categoriaId !== producto.categoriaId) {
+      await this.validarCategoriaActiva(dto.categoriaId);
     }
 
     const tipoFinal = dto.tipo ?? producto.tipo;

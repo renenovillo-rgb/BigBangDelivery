@@ -11,8 +11,34 @@ import {
 } from '../../modules/seller/entities/product.entity';
 import { PerfilVendedorEntity } from '../../modules/seller/entities/perfil-vendedor.entity';
 import * as bcrypt from 'bcrypt';
+import { randomBytes } from 'crypto';
+
+const LONGITUD_MINIMA_PASSWORD = 12;
+
+/**
+ * Contraseña de las cuentas demo: se toma de SEED_PASSWORD o se genera al azar.
+ * Nunca hay una contraseña fija en el código.
+ */
+function obtenerPasswordSeed(): { password: string; generada: boolean } {
+  const desdeEntorno = process.env.SEED_PASSWORD?.trim();
+  if (desdeEntorno) {
+    if (desdeEntorno.length < LONGITUD_MINIMA_PASSWORD) {
+      throw new Error(
+        `SEED_PASSWORD debe tener al menos ${LONGITUD_MINIMA_PASSWORD} caracteres.`,
+      );
+    }
+    return { password: desdeEntorno, generada: false };
+  }
+  return { password: randomBytes(18).toString('base64url'), generada: true };
+}
 
 async function seed() {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'El seed crea cuentas de demostración y no se puede ejecutar con NODE_ENV=production.',
+    );
+  }
+
   await AppDataSource.initialize();
 
   const userRepository = AppDataSource.getRepository(User);
@@ -24,7 +50,8 @@ async function seed() {
   const prodRepository = AppDataSource.getRepository(ProductoEntity);
 
   // 1. Usuarios
-  const password = await bcrypt.hash('password123', 10);
+  const { password: passwordPlano, generada } = obtenerPasswordSeed();
+  const password = await bcrypt.hash(passwordPlano, 10);
   const users = [
     {
       numeroCedula: '0102030400',
@@ -61,10 +88,12 @@ async function seed() {
     },
   ];
 
+  const usuariosCreados: string[] = [];
   for (const u of users) {
     const existing = await userRepository.findOne({ where: { email: u.email } });
     if (!existing) {
       await userRepository.save(userRepository.create(u));
+      usuariosCreados.push(u.email);
     }
   }
 
@@ -196,6 +225,19 @@ async function seed() {
         }
       }
     }
+  }
+
+  if (usuariosCreados.length > 0) {
+    console.log(`Cuentas demo creadas: ${usuariosCreados.join(', ')}`);
+    if (generada) {
+      // Se muestra una sola vez: no queda guardada en ningún archivo.
+      console.log(`Contraseña generada para esas cuentas: ${passwordPlano}`);
+      console.log('Guárdala ahora o define SEED_PASSWORD en .env para elegirla tú.');
+    } else {
+      console.log('Contraseña de esas cuentas: la definida en SEED_PASSWORD.');
+    }
+  } else {
+    console.log('Las cuentas demo ya existían: no se cambió ninguna contraseña.');
   }
 
   console.log('Seed completed successfully');

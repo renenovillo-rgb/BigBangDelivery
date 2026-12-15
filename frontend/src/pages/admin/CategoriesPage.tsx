@@ -15,7 +15,7 @@ import {
   Pill,
   Switch,
 } from './components/ui';
-import { extractErrorMessage, inputCls } from './components/utils';
+import { avisoCatalogo, extractErrorMessage, inputCls } from './components/utils';
 
 export const CategoriesPage = () => {
   const [categorias, setCategorias] = useState<Categoria[]>([]);
@@ -121,13 +121,17 @@ export const CategoriesPage = () => {
     setTogglingId(category.id);
     setFeedback(null);
     try {
-      const updated = await adminService.updateCategoria(category.id, { activa: nextState });
+      const { productosPublicados, ...updated } = await adminService.updateCategoria(
+        category.id,
+        { activa: nextState },
+      );
       setCategorias((prev) => prev.map((item) => (item.id === category.id ? updated : item)));
+      const aviso = avisoCatalogo(productosPublicados, nextState);
       setFeedback({
         type: 'success',
         message: nextState
-          ? `Categoría “${category.nombre}” activada.`
-          : `Categoría “${category.nombre}” desactivada.`,
+          ? `Categoría “${category.nombre}” activada.${aviso}`
+          : `Categoría “${category.nombre}” desactivada.${aviso}`,
       });
     } catch (err) {
       setFeedback({

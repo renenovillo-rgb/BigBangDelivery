@@ -61,7 +61,7 @@ export class AdminPanelController {
     @Body() dto: UpdateEstadoTiendaDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    return this.adminService.updateEstadoTienda(id, dto.estado, adminIdDe(req));
+    return this.adminService.updateEstadoTienda(id, dto.estado, adminIdDe(req), dto.motivo);
   }
 
   @Get('stories')
@@ -131,6 +131,14 @@ export class AdminPanelController {
   @Patch('orders/:id/cancel')
   cancelarPedido(@Param('id', ParseUUIDPipe) id: string, @Req() req: AuthenticatedRequest) {
     return this.adminService.cancelarPedido(id, adminIdDe(req));
+  }
+
+  @Get('audit')
+  getAuditoria(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit: number,
+  ) {
+    return this.adminService.getAuditoria(page, limit);
   }
 
   @Get('subscriptions')

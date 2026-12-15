@@ -1,9 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Leaf, Loader2, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { TONES } from './utils';
+import { TONES, inputCls } from './utils';
 import type { Tone } from './utils';
 
 /* ------------------------------------------------------------------ */
@@ -447,11 +447,16 @@ export const Modal = ({
   );
 };
 
+/**
+ * Confirmación de una acción. Con `reason`, pide además un motivo (obligatorio salvo
+ * `reason.optional`) y lo pasa a `onConfirm`; queda guardado en la bitácora del backend.
+ */
 export const ConfirmModal = ({
   title,
   text,
   confirmLabel,
   busy = false,
+  reason,
   onConfirm,
   onClose,
 }: {
@@ -459,30 +464,64 @@ export const ConfirmModal = ({
   text: string;
   confirmLabel: string;
   busy?: boolean;
-  onConfirm: () => void | Promise<void>;
+  reason?: { placeholder: string; optional?: boolean };
+  onConfirm: (reason?: string) => void | Promise<void>;
   onClose: () => void;
-}) => (
-  <Modal
-    title={title}
-    locked={busy}
-    onClose={onClose}
-    footer={
-      <>
-        <Button variant="secondary" disabled={busy} onClick={onClose}>
-          Cancelar
-        </Button>
-        <Button
-          variant="danger"
-          disabled={busy}
-          onClick={() => {
-            void onConfirm();
-          }}
-        >
-          {confirmLabel}
-        </Button>
-      </>
+}) => {
+  const [value, setValue] = useState('');
+  const [missing, setMissing] = useState(false);
+
+  const confirm = () => {
+    if (!reason) {
+      void onConfirm();
+      return;
     }
-  >
-    <p className="pb-2 text-sm leading-relaxed text-[#2F3A2F]/70">{text}</p>
-  </Modal>
-);
+    const trimmed = value.trim();
+    if (!reason.optional && !trimmed) {
+      setMissing(true);
+      return;
+    }
+    void onConfirm(trimmed || undefined);
+  };
+
+  return (
+    <Modal
+      title={title}
+      locked={busy}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="secondary" disabled={busy} onClick={onClose}>
+            Cancelar
+          </Button>
+          <Button variant="danger" disabled={busy} onClick={confirm}>
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <p className="pb-2 text-sm leading-relaxed text-[#2F3A2F]/70">{text}</p>
+      {reason && (
+        <div className="pb-3 pt-2">
+          <Field
+            label={reason.optional ? 'Motivo (opcional)' : 'Motivo'}
+            error={missing ? 'Indica un motivo para continuar.' : undefined}
+          >
+            <textarea
+              rows={3}
+              maxLength={500}
+              value={value}
+              disabled={busy}
+              onChange={(e) => {
+                setValue(e.target.value);
+                setMissing(false);
+              }}
+              placeholder={reason.placeholder}
+              className={`${inputCls} resize-none`}
+            />
+          </Field>
+        </div>
+      )}
+    </Modal>
+  );
+};

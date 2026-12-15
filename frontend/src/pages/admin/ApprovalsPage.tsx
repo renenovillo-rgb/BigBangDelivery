@@ -18,7 +18,12 @@ import {
   PageHeading,
   Pill,
 } from './components/ui';
-import { extractErrorMessage, normalizeEstado, prettyStamp } from './components/utils';
+import {
+  avisoCatalogo,
+  extractErrorMessage,
+  normalizeEstado,
+  prettyStamp,
+} from './components/utils';
 
 type Tab = 'tiendas' | 'historias' | 'perfiles';
 
@@ -150,16 +155,21 @@ export const ApprovalsPage = () => {
     setBusyId(tienda.id);
     setFeedback(null);
     try {
-      await adminService.updateEstadoTienda(tienda.id, estado, motivo);
+      const { productosPublicados } = await adminService.updateEstadoTienda(
+        tienda.id,
+        estado,
+        motivo,
+      );
       setTiendas((prev) =>
         prev.map((item) => (item.id === tienda.id ? { ...item, estado } : item)),
       );
+      const aviso = avisoCatalogo(productosPublicados, estado === 'aprobado');
       setFeedback({
         type: 'success',
         message:
           estado === 'aprobado'
-            ? `La tienda “${tienda.nombreComercial}” fue aprobada.`
-            : `La tienda “${tienda.nombreComercial}” fue rechazada y marcada como suspendida.`,
+            ? `La tienda “${tienda.nombreComercial}” fue aprobada.${aviso}`
+            : `La tienda “${tienda.nombreComercial}” fue rechazada y marcada como suspendida.${aviso}`,
       });
       await refreshPendingCount();
     } catch (err) {

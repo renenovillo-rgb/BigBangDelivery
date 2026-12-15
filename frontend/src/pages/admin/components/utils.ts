@@ -115,3 +115,17 @@ export const safeHttpUrl = (value?: string | null): string | null => {
     return null;
   }
 };
+
+/**
+ * Frase que explica el efecto en el catálogo de suspender o reactivar una tienda o categoría.
+ * Devuelve '' si no hay productos publicados afectados.
+ */
+export const avisoCatalogo = (productosPublicados: number | undefined, visibles: boolean): string => {
+  if (!productosPublicados) return '';
+  const n = productosPublicados;
+  const sujeto = n === 1 ? 'Su producto publicado' : `Sus ${n} productos publicados`;
+  const verbo = visibles
+    ? n === 1 ? 'vuelve a mostrarse' : 'vuelven a mostrarse'
+    : n === 1 ? 'deja de mostrarse' : 'dejan de mostrarse';
+  return ` ${sujeto} ${verbo} en el catálogo.`;
+};

@@ -9,6 +9,7 @@ import { Pedido } from '../../entities/pedido.entity';
 import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity';
 import { User } from '../users/entities/user.entity';
 import { ProductoEntity } from '../seller/entities/product.entity';
+import { AuditoriaAdmin } from '../../entities/auditoria-admin.entity';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { ProductoEntity } from '../seller/entities/product.entity';
       SuscripcionVendedor,
       User,
       ProductoEntity,
+      AuditoriaAdmin,
     ]),
   ],
   controllers: [AdminPanelController],

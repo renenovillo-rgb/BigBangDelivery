@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import * as path from 'path';
+import { debeSincronizarEsquema } from './schema-sync';
 
 @Module({
   imports: [
@@ -22,7 +23,13 @@ import * as path from 'path';
           password: configService.get<string>('DB_PASSWORD'),
           database: configService.get<string>('DB_NAME'),
           entities: [baseDir + '/../**/*.entity{.ts,.js}'],
-          synchronize: configService.get<string>('NODE_ENV') !== 'production',
+          migrations: [baseDir + '/migrations/*{.ts,.js}'],
+          // En producción las migraciones pendientes se aplican al arrancar.
+          migrationsRun: configService.get<string>('NODE_ENV') === 'production',
+          synchronize: debeSincronizarEsquema(
+            configService.get<string>('NODE_ENV'),
+            configService.get<string>('DB_SYNCHRONIZE'),
+          ),
         };
       },
     }),
