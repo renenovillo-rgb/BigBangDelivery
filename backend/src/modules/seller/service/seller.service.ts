@@ -3,9 +3,10 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Not, Repository } from 'typeorm';
+import { DataSource, Not, Repository } from 'typeorm';
 import { PerfilVendedorEntity } from '../entities/perfil-vendedor.entity';
 import { EstadoProducto, ProductoEntity, TipoItem } from '../entities/product.entity';
 import { EstadoSolicitud, SolicitudPerfilEntity } from '../entities/solicitud-perfil.entity';
@@ -16,6 +17,11 @@ import { UpdateProductDto } from '../dto/update-product.dto';
 import { CreateStoryRequestDto } from '../dto/create-story-request.dto';
 import { Tienda } from '../../../entities/tienda.entity';
 import { Categoria } from '../../../entities/categoria.entity';
+import { User } from '../../users/entities/user.entity';
+import { ConfigurarTiendaDto } from '../dto/configurar-tienda.dto';
+
+/** Categoría por defecto de los productos sin categoría elegida (no existe en la tabla categorias). */
+const CATEGORIA_GENERAL = 'cat-general';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -60,6 +66,7 @@ export class SellerService {
     private readonly tiendaRepo: Repository<Tienda>,
     @InjectRepository(Categoria)
     private readonly categoriaRepo: Repository<Categoria>,
+    private readonly dataSource: DataSource,
   ) {}
 
   /**
@@ -78,18 +85,24 @@ export class SellerService {
     }
   }
 
-  /** No se pueden asignar productos a una categoría que el administrador desactivó. */
-  private async validarCategoriaActiva(categoriaId?: string) {
-    // Las categorías por defecto ('cat-general') no son registros de la tabla categorias.
-    if (!categoriaId || !UUID_RE.test(categoriaId)) return;
-    const inactiva = await this.categoriaRepo.exists({
-      where: { id: categoriaId, activa: false },
-    });
-    if (inactiva) {
+  /**
+   * Devuelve la categoría activa elegida para un producto, o null para la categoría general.
+   * Rechaza IDs que no existen y categorías que el administrador desactivó.
+   */
+  private async resolverCategoria(categoriaId?: string): Promise<Categoria | null> {
+    if (!categoriaId || categoriaId === CATEGORIA_GENERAL) return null;
+    const categoria = UUID_RE.test(categoriaId)
+      ? await this.categoriaRepo.findOne({ where: { id: categoriaId } })
+      : null;
+    if (!categoria) {
+      throw new BadRequestException('La categoría seleccionada no existe.');
+    }
+    if (!categoria.activa) {
       throw new BadRequestException(
         'La categoría seleccionada está desactivada. Elige otra categoría.',
       );
     }
+    return categoria;
   }
 
   /**
@@ -98,7 +111,9 @@ export class SellerService {
   private async getVendedorAutenticado(usuarioId: string): Promise<PerfilVendedorEntity> {
     const perfil = await this.perfilRepo.findOne({ where: { usuarioId } });
     if (!perfil) {
-      throw new NotFoundException('No se encontró un perfil de vendedor asociado a este usuario.');
+      throw new NotFoundException(
+        'Primero configura tu tienda: completa los datos de tu negocio en el panel del vendedor.',
+      );
     }
     return perfil;
   }
@@ -153,6 +168,97 @@ export class SellerService {
   }
 
   // ==========================================
+  // 1.b CONFIGURACIÓN INICIAL DE LA TIENDA
+  // ==========================================
+
+  /**
+   * Estado de la cuenta del vendedor. Sin perfil ni tienda, el panel le pide configurar
+   * su tienda; con tienda pendiente o suspendida, le explica por qué no vende todavía.
+   */
+  async getMiTienda(usuarioId: string) {
+    const [perfil, tienda] = await Promise.all([
+      this.perfilRepo.findOne({ where: { usuarioId } }),
+      this.tiendaRepo.findOne({ where: { vendedorId: usuarioId } }),
+    ]);
+    return { configurada: Boolean(perfil && tienda), perfil, tienda };
+  }
+
+  /**
+   * Crea el perfil fiscal y la tienda (pendiente de aprobación) en una sola transacción.
+   * Solo se puede hacer una vez: los cambios posteriores van por solicitud al administrador.
+   */
+  async configurarTienda(usuarioId: string, dto: ConfigurarTiendaDto) {
+    return this.dataSource.transaction(async (manager) => {
+      const usuario = await manager.findOne(User, { where: { id: usuarioId } });
+      if (!usuario || usuario.rol !== 'vendedor') {
+        throw new ForbiddenException('Solo una cuenta de vendedor puede configurar una tienda.');
+      }
+
+      const [perfilExistente, tiendaExistente] = await Promise.all([
+        manager.exists(PerfilVendedorEntity, { where: { usuarioId } }),
+        manager.exists(Tienda, { where: { vendedorId: usuarioId } }),
+      ]);
+      if (perfilExistente || tiendaExistente) {
+        throw new ConflictException(
+          'Tu tienda ya está configurada. Para cambiar datos fiscales, envía una solicitud desde "Mi perfil".',
+        );
+      }
+
+      const identificacionEnUso = await manager.exists(PerfilVendedorEntity, {
+        where: { identificacionFiscal: dto.identificacionFiscal },
+      });
+      if (identificacionEnUso) {
+        throw new ConflictException('Ese RUC o cédula ya está registrado por otro vendedor.');
+      }
+
+      const categoria = await manager.findOne(Categoria, {
+        where: { id: dto.categoriaPrincipalId },
+      });
+      if (!categoria || !categoria.activa) {
+        throw new BadRequestException('La categoría principal elegida no existe o está desactivada.');
+      }
+
+      const telefono = dto.telefono ?? usuario.telefono;
+      const email = dto.emailContacto ?? usuario.email;
+
+      const perfil = await manager.save(
+        manager.create(PerfilVendedorEntity, {
+          usuarioId,
+          nombreCompleto: `${usuario.nombres} ${usuario.apellidos}`.trim(),
+          nombreComercial: dto.nombreComercial,
+          identificacionFiscal: dto.identificacionFiscal,
+          email,
+          telefono,
+          direccionNegocio: dto.direccionNegocio,
+          ...(dto.obligadoContabilidad !== undefined
+            ? { obligadoContabilidad: dto.obligadoContabilidad }
+            : {}),
+          ...(dto.contribuyenteRimpe !== undefined
+            ? { contribuyenteRimpe: dto.contribuyenteRimpe }
+            : {}),
+        }),
+      );
+
+      const tienda = await manager.save(
+        manager.create(Tienda, {
+          vendedorId: usuarioId,
+          nombreComercial: dto.nombreComercial,
+          ruc: dto.identificacionFiscal,
+          categoriaPrincipal: categoria.nombre,
+          descripcion: dto.descripcion,
+          direccion: dto.direccionNegocio,
+          telefono,
+          emailComercial: email,
+          horarioAtencion: dto.horarioAtencion,
+          estado: 'pendiente',
+        }),
+      );
+
+      return { configurada: true, perfil, tienda };
+    });
+  }
+
+  // ==========================================
   // 2. CATÁLOGO DE PRODUCTOS Y SERVICIOS
   // ==========================================
 
@@ -172,13 +278,18 @@ export class SellerService {
   async createProducto(usuarioId: string, dto: CreateProductDto) {
     const perfil = await this.getVendedorAutenticado(usuarioId);
     await this.validarTiendaNoSuspendida(usuarioId);
-    await this.validarCategoriaActiva(dto.categoriaId);
+    const categoria = await this.resolverCategoria(dto.categoriaId);
 
     if (dto.tipo === TipoItem.PERECIBLE) {
       this.validarFechaCaducidadVigente(dto.fechaCaducidad);
     }
 
     const { borrador, ...campos } = dto;
+    if (categoria) {
+      // El nombre se toma de la base, nunca del cliente.
+      campos.categoriaId = categoria.id;
+      campos.categoriaNombre = categoria.nombre;
+    }
     const nuevoProducto = this.productoRepo.create({
       ...campos,
       tarifaIva: campos.tarifaIva ?? 15,
@@ -203,7 +314,12 @@ export class SellerService {
 
     await this.validarTiendaNoSuspendida(usuarioId);
     if (dto.categoriaId !== undefined && dto.categoriaId !== producto.categoriaId) {
-      await this.validarCategoriaActiva(dto.categoriaId);
+      const categoria = await this.resolverCategoria(dto.categoriaId);
+      dto = {
+        ...dto,
+        categoriaId: categoria?.id ?? CATEGORIA_GENERAL,
+        categoriaNombre: categoria?.nombre ?? dto.categoriaNombre,
+      };
     }
 
     const tipoFinal = dto.tipo ?? producto.tipo;

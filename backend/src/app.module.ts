@@ -9,6 +9,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { AdminPanelModule } from './modules/admin-panel/admin-panel.module';
 import { SellerModule } from './modules/seller/seller.module';
 import { SriModule } from './modules/seller/sri/sri.module';
+import { CatalogoModule } from './modules/catalogo/catalogo.module';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { SriModule } from './modules/seller/sri/sri.module';
     AdminPanelModule,
     SellerModule,
     SriModule,
+    CatalogoModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
