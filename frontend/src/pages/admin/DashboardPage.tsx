@@ -5,6 +5,7 @@ import {
   CalendarClock,
   ChevronRight,
   ClipboardCheck,
+  Package,
   Receipt,
   RefreshCw,
   Store,
@@ -135,7 +136,8 @@ export const DashboardPage = () => {
     [stats, historias],
   );
 
-  const pendingTotal = pendingStoresCount + pendingStoriesCount;
+  const pendingProductsCount = stats?.productosPendientes ?? 0;
+  const pendingTotal = pendingProductsCount + pendingStoresCount + pendingStoriesCount;
   const activeStores = useMemo(
     () => tiendas.filter((tienda) => normalizeEstado(tienda.estado) === 'aprobado').length,
     [tiendas],
@@ -239,6 +241,12 @@ export const DashboardPage = () => {
 
   const queueCards: { label: string; count: number; icon: LucideIcon; to: string }[] = [
     {
+      label: 'Productos en revisión',
+      count: pendingProductsCount,
+      icon: Package,
+      to: '/admin/approvals?tab=productos',
+    },
+    {
       label: 'Tiendas pendientes',
       count: pendingStoresCount,
       icon: Store,
@@ -285,7 +293,7 @@ export const DashboardPage = () => {
           icon={ClipboardCheck}
           label="Por aprobar"
           value={pendingTotal}
-          hint={`${pendingStoresCount} tiendas · ${pendingStoriesCount} historias`}
+          hint={`${pendingProductsCount} productos · ${pendingStoresCount} tiendas · ${pendingStoriesCount} historias`}
           accent={pendingTotal > 0}
         />
         <StatCard

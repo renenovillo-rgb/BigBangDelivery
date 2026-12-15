@@ -5,6 +5,7 @@ import type {
   EstadoUsuario,
   Pedido,
   PlanSuscripcion,
+  Producto,
   SolicitudHistoriaProducto,
   SuscripcionVendedor,
   Tienda,
@@ -18,6 +19,19 @@ export interface DashboardStats {
   tiendasPendientes: number;
   historiasPendientes: number;
   totalPedidos: number;
+  productosPendientes: number;
+}
+
+/** Estados que se pueden listar en la moderación de productos. */
+export type EstadoModeracionProducto = 'PENDIENTE_REVISION' | 'PUBLICADO' | 'RECHAZADO';
+
+/** Producto en la cola de moderación, con su vendedor y su tienda. */
+export interface AdminProducto extends Omit<Producto, 'tiendaId'> {
+  pausado?: boolean;
+  revisadoPor?: string | null;
+  fechaRevision?: string | null;
+  vendedor?: { id: string; nombreComercial?: string | null; nombreCompleto: string };
+  tienda?: Pick<Tienda, 'id' | 'nombreComercial' | 'estado'> | null;
 }
 
 export interface AdminTienda extends Tienda {
@@ -36,14 +50,15 @@ export type AccionAuditoria =
   | 'CATEGORIA_CREADA'
   | 'CATEGORIA_ACTUALIZADA'
   | 'USUARIO_ESTADO'
-  | 'PEDIDO_CANCELADO';
+  | 'PEDIDO_CANCELADO'
+  | 'PRODUCTO_MODERADO';
 
 export interface RegistroAuditoria {
   id: string;
   adminId: string | null;
   admin?: Pick<Usuario, 'id' | 'nombres' | 'apellidos'> | null;
   accion: AccionAuditoria;
-  entidad: 'tienda' | 'historia' | 'categoria' | 'usuario' | 'pedido';
+  entidad: 'tienda' | 'historia' | 'categoria' | 'usuario' | 'pedido' | 'producto';
   entidadId: string;
   detalle: Record<string, unknown>;
   fecha: string;
@@ -178,6 +193,25 @@ export const adminService = {
         estado,
         ...(trimmedObs ? { observacionesAdmin: trimmedObs } : {}),
       }),
+    });
+  },
+
+  // Moderación de productos
+  getProductosModeracion: (
+    estado: EstadoModeracionProducto = 'PENDIENTE_REVISION',
+  ): Promise<AdminProducto[]> =>
+    requestJson<AdminProducto[]>(`/admin/products?estado=${estado}`),
+
+  /** APROBAR publica un producto en revisión; RECHAZAR lo rechaza o retira uno publicado (motivo obligatorio). */
+  moderarProducto: (
+    id: string,
+    decision: 'APROBAR' | 'RECHAZAR',
+    motivo?: string,
+  ): Promise<AdminProducto> => {
+    const motivoLimpio = motivo?.trim();
+    return requestJson<AdminProducto>(`/admin/products/${id}/moderate`, {
+      method: 'PATCH',
+      body: JSON.stringify({ decision, ...(motivoLimpio ? { motivo: motivoLimpio } : {}) }),
     });
   },
 

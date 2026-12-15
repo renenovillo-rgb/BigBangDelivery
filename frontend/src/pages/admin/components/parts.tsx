@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ChevronRight, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronRight, ImageOff, X } from 'lucide-react';
 import type { SolicitudHistoriaProducto } from '../../../types';
-import { getStoryStatus, isPendingStory } from './labels';
+import type { AdminProducto } from '../../../services/admin.service';
+import { ITEM_TYPE_LABELS, getProductStatus, getStoreStatus, getStoryStatus, isPendingStory } from './labels';
 import { Button, Card, Field, Modal, Pill } from './ui';
-import { inputCls, prettyStamp, safeHttpUrl } from './utils';
+import { daysUntil, inputCls, money, normalizeEstado, prettyStamp, safeHttpUrl } from './utils';
 
 /* ------------------------------------------------------------------ */
 /*  Piezas reutilizables del panel de administración (/admin)          */
@@ -269,6 +270,155 @@ export const StoryReviewCard = ({
       {story.observacionesAdmin && (
         <p className="rounded-2xl bg-[#D9E7D6]/60 p-3 text-xs leading-relaxed text-[#355238]">
           <b>Observaciones:</b> {story.observacionesAdmin}
+        </p>
+      )}
+    </ReviewShell>
+  );
+};
+
+const Dato = ({ label, children }: { label: string; children: ReactNode }) => (
+  <div>
+    <dt className="text-xs font-bold uppercase tracking-wide text-[#6B7A6B]">{label}</dt>
+    <dd className="text-[#2F3A2F]">{children}</dd>
+  </div>
+);
+
+const Aviso = ({ tone, children }: { tone: 'amber' | 'red'; children: ReactNode }) => (
+  <p
+    className={`flex gap-2 rounded-2xl p-3 text-xs leading-snug ${
+      tone === 'red' ? 'bg-[#F2D9D0]/70 text-[#7A3322]' : 'bg-[#F8EBC2]/70 text-[#6B5410]'
+    }`}
+  >
+    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> <span>{children}</span>
+  </p>
+);
+
+/**
+ * Tarjeta de moderación de un producto. En revisión muestra Aprobar/Rechazar;
+ * publicado muestra Retirar (si se pasa `onRetire`).
+ */
+export const ProductReviewCard = ({
+  producto,
+  busy = false,
+  onApprove,
+  onReject,
+  onRetire,
+}: {
+  producto: AdminProducto;
+  busy?: boolean;
+  onApprove: (producto: AdminProducto) => void | Promise<void>;
+  onReject: (producto: AdminProducto, reason: string) => void | Promise<void>;
+  onRetire?: (producto: AdminProducto) => void;
+}) => {
+  const status = getProductStatus(producto.estado);
+  const imagen = safeHttpUrl(producto.imagenUrl);
+  const tarifa = producto.tarifaIva ?? 15;
+  const pvp = producto.precio * (1 + tarifa / 100);
+  const dias = producto.tipo === 'PERECIBLE' ? daysUntil(producto.fechaCaducidad) : null;
+  const vencido = dias !== null && dias < 0;
+  const tiendaEstado = producto.tienda ? normalizeEstado(producto.tienda.estado) : null;
+  const tiendaNombre =
+    producto.tienda?.nombreComercial ||
+    producto.vendedor?.nombreComercial ||
+    producto.vendedor?.nombreCompleto ||
+    'Vendedor sin tienda';
+  const enRevision = producto.estado === 'PENDIENTE_REVISION';
+  const publicado = producto.estado === 'PUBLICADO' || producto.estado === 'AGOTADO';
+
+  return (
+    <ReviewShell
+      header={
+        producto.tienda ? (
+          <StoreLink id={producto.tienda.id} name={tiendaNombre} />
+        ) : (
+          <span className="font-bold text-[#2F3A2F]">{tiendaNombre}</span>
+        )
+      }
+      date={producto.fechaActualizacion ?? producto.fechaCreacion}
+      pill={
+        <span className="flex flex-wrap gap-1.5">
+          {producto.pausado && <Pill tone="gray">Pausado</Pill>}
+          <Pill tone={status.tone}>{status.label}</Pill>
+        </span>
+      }
+      actions={
+        enRevision ? (
+          <ReviewActions
+            busy={busy}
+            approveLabel="Aprobar y publicar"
+            approveTitle={`Publicar “${producto.nombre}”`}
+            approveSubtitle="El producto se mostrará en el catálogo del comprador."
+            onApprove={() => onApprove(producto)}
+            onReject={(reason) => onReject(producto, reason)}
+            reasonTitle={`Rechazar “${producto.nombre}”`}
+            reasonSubtitle="El vendedor verá el motivo y podrá corregir el producto."
+            reasonHint="Ej: la foto no corresponde al producto o falta indicar el peso."
+          />
+        ) : publicado && onRetire ? (
+          <Button variant="danger" size="sm" disabled={busy} onClick={() => onRetire(producto)}>
+            <X className="h-4 w-4" /> Retirar del catálogo
+          </Button>
+        ) : undefined
+      }
+    >
+      <div className="flex flex-col gap-4 sm:flex-row">
+        <div className="h-32 w-full shrink-0 overflow-hidden rounded-2xl bg-[#F7F5EC] sm:w-40">
+          {imagen ? (
+            <img src={imagen} alt={producto.nombre} className="h-full w-full object-cover" loading="lazy" />
+          ) : (
+            <div className="flex h-full items-center justify-center text-[#2F3A2F]/35">
+              <ImageOff className="h-6 w-6" aria-label="Sin imagen" />
+            </div>
+          )}
+        </div>
+        <div className="min-w-0 flex-1 space-y-2">
+          <p className="text-base font-bold text-[#2F3A2F]">{producto.nombre}</p>
+          <p className="text-xs font-medium text-[#4F6F52]">
+            {ITEM_TYPE_LABELS[producto.tipo] ?? producto.tipo} · {producto.categoriaNombre || 'General'}
+          </p>
+          <p className="whitespace-pre-line text-[13px] leading-relaxed text-[#2F3A2F]/75">
+            {producto.descripcion}
+          </p>
+        </div>
+      </div>
+
+      <dl className="grid gap-2 text-sm sm:grid-cols-4">
+        <Dato label="Precio sin IVA">{money(producto.precio)}</Dato>
+        <Dato label={`IVA ${tarifa} %`}>PVP {money(pvp)}</Dato>
+        {producto.tipo === 'SERVICIO' ? (
+          <>
+            <Dato label="Duración">{producto.duracionServicio || '—'}</Dato>
+            <Dato label="Cupos diarios">{producto.cuposDiarios ?? '—'}</Dato>
+          </>
+        ) : (
+          <>
+            <Dato label="Stock">
+              {producto.stock === null || producto.stock === undefined
+                ? 'Ilimitado'
+                : `${producto.stock} ${producto.unidadMedida ?? ''}`.trim()}
+            </Dato>
+            <Dato label="Caducidad">{producto.fechaCaducidad || '—'}</Dato>
+          </>
+        )}
+      </dl>
+
+      {vencido && (
+        <Aviso tone="red">Está vencido: no se puede aprobar. Recházalo para que el vendedor actualice la fecha.</Aviso>
+      )}
+      {tarifa === 0 && enRevision && (
+        <Aviso tone="amber">
+          Declara IVA 0 %. Solo corresponde a alimentos agropecuarios en estado natural (Art. 55 LRTI): verifica que aplique.
+        </Aviso>
+      )}
+      {tiendaEstado && tiendaEstado !== 'aprobado' && (
+        <Aviso tone="amber">
+          La tienda está {getStoreStatus(producto.tienda?.estado).label.toLowerCase()}: aunque lo apruebes, no se
+          mostrará en el catálogo hasta que la tienda esté aprobada.
+        </Aviso>
+      )}
+      {producto.estado === 'RECHAZADO' && producto.motivoRechazo && (
+        <p className="rounded-2xl bg-[#F2D9D0]/60 p-3 text-xs leading-relaxed text-[#7A3322]">
+          <b>Motivo:</b> {producto.motivoRechazo}
         </p>
       )}
     </ReviewShell>

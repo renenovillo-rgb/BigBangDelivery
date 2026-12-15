@@ -18,10 +18,8 @@ import type { LucideIcon } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { adminService } from '../../services/admin.service';
 import type { AdminOutletContext } from './components/context';
-import { isPendingStory } from './components/labels';
 import { Avatar } from './components/parts';
 import { BrandInline, Container } from './components/ui';
-import { normalizeEstado } from './components/utils';
 
 interface NavItem {
   to: string;
@@ -64,19 +62,17 @@ export const AdminLayout = () => {
   const section = segments[1] ?? 'dashboard';
   const hasDetailSegment = section === 'stores' && Boolean(segments[2]);
 
+  /** Total de elementos esperando revisión: productos, tiendas e historias. */
+  const contarPendientes = async (): Promise<number> => {
+    const stats = await adminService.getDashboardStats();
+    return (
+      (stats.productosPendientes ?? 0) + stats.tiendasPendientes + stats.historiasPendientes
+    );
+  };
+
   const refreshPendingCount = useCallback(async () => {
     try {
-      const [tiendas, historias] = await Promise.all([
-        adminService.getTiendas(),
-        adminService.getHistorias(),
-      ]);
-      const tiendasPendientes = tiendas.filter(
-        (tienda) => normalizeEstado(tienda.estado) === 'pendiente',
-      ).length;
-      const historiasPendientes = historias.filter((historia) =>
-        isPendingStory(historia.estado),
-      ).length;
-      setPendingCount(tiendasPendientes + historiasPendientes);
+      setPendingCount(await contarPendientes());
     } catch {
       // Mantiene el contador anterior si falla la consulta de fondo
     }
@@ -84,25 +80,13 @@ export const AdminLayout = () => {
 
   useEffect(() => {
     let cancelled = false;
-    const syncPending = async () => {
-      try {
-        const [tiendas, historias] = await Promise.all([
-          adminService.getTiendas(),
-          adminService.getHistorias(),
-        ]);
-        if (cancelled) return;
-        const tiendasPendientes = tiendas.filter(
-          (tienda) => normalizeEstado(tienda.estado) === 'pendiente',
-        ).length;
-        const historiasPendientes = historias.filter((historia) =>
-          isPendingStory(historia.estado),
-        ).length;
-        setPendingCount(tiendasPendientes + historiasPendientes);
-      } catch {
+    contarPendientes()
+      .then((total) => {
+        if (!cancelled) setPendingCount(total);
+      })
+      .catch(() => {
         // Mantiene el contador anterior si falla la consulta de fondo
-      }
-    };
-    void syncPending();
+      });
     return () => {
       cancelled = true;
     };
