@@ -1,6 +1,7 @@
 import { extractNestErrorMessage } from '../../utils/nestError';
 import type {
   ModalidadServicio,
+  Pedido,
   PerfilVendedor,
   Producto,
   SolicitudActualizacionPerfil,
@@ -212,6 +213,16 @@ export const sellerApi = {
     request<void>(`/vendedor/productos/${id}`, {
       method: 'DELETE',
     }),
+
+  // --- PEDIDOS ---
+  getPedidos: () => request<Pedido[]>('/vendedor/pedidos'),
+
+  /** Avanza un paso: se envía el estado destino. */
+  avanzarPedido: (id: string, estado: 'CONFIRMADO' | 'EN_PREPARACION' | 'LISTO' | 'COMPLETADO') =>
+    request<Pedido>(`/vendedor/pedidos/${id}/estado`, { method: 'PATCH', body: JSON.stringify({ estado }) }),
+
+  cancelarPedido: (id: string, motivo: string) =>
+    request<Pedido>(`/vendedor/pedidos/${id}/cancelar`, { method: 'PATCH', body: JSON.stringify({ motivo }) }),
 
   // --- HISTORIAS ---
   getHistorias: () => request<SolicitudHistoriaProducto[]>('/vendedor/historias'),

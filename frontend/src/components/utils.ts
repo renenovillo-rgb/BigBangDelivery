@@ -87,6 +87,9 @@ export const PAYMENT_LABEL: Record<string, string> = {
   '16': 'Tarjeta de débito',
   '19': 'Tarjeta de crédito',
   '20': 'Transferencia',
+  // Medios que guarda el backend en pedidos.medio_pago
+  efectivo: 'Efectivo contra entrega',
+  transferencia: 'Transferencia',
 };
 
 export const PRODUCT_STATUS: Record<EstadoProducto, { label: string; tone: Tone }> = {

@@ -223,6 +223,8 @@ export interface Pedido {
   estadoPago: EstadoPago;
   motivoCancelacion?: string;
   numeroFactura?: string; // Se asigna al aceptar el pedido y emitir la factura
+  /** Indicaciones del comprador para la entrega */
+  notas?: string | null;
 
   fechaCreacion: string;
   fechaActualizacion?: string;
