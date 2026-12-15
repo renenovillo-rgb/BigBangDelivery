@@ -55,7 +55,7 @@ npm run start:dev
 
 **Esquema de base de datos.** Las tablas se crean con migraciones (`backend/src/database/migrations`), no con `synchronize`.
 - Si cambias una entidad, genera la migración: `npm run migration:generate src/database/migrations/NombreDelCambio`.
-- Si tu base local ya se había creado con `synchronize`, márcala como al día una sola vez: `npm run migration:run -- --fake`.
+- Si tu base local ya se había creado con `synchronize`, basta con `npm run migration:run`: la migración inicial detecta las tablas existentes y solo aplica las posteriores. No uses `--fake`, porque marcaría también esas migraciones como aplicadas sin crearlas.
 - `DB_SYNCHRONIZE=true` sigue disponible para prototipar en local, pero nunca se aplica con `NODE_ENV=production`.
 
 **Cuentas de demostración.** `npm run seed` crea `admin@bigban.com`, `vendedor@bigban.com` y `comprador@bigban.com`. La contraseña es la de `SEED_PASSWORD` o, si no la defines, una aleatoria que se muestra una sola vez en la terminal. El seed no se ejecuta con `NODE_ENV=production`.

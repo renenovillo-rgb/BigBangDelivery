@@ -1,8 +1,8 @@
 /**
  * Esquema inicial generado desde las entidades (diciembre 2026).
  *
- * Si tu base local ya se creó con synchronize, no la vuelvas a crear:
- * márcala como aplicada con `npm run migration:run -- --fake`.
+ * Las bases locales creadas antes con synchronize ya tienen estas tablas: en ese caso
+ * la migración no hace nada y solo queda registrada, para que las siguientes se apliquen.
  */
 import { MigrationInterface, QueryRunner } from "typeorm";
 
@@ -10,6 +10,10 @@ export class EsquemaInicial1797367096884 implements MigrationInterface {
     name = 'EsquemaInicial1797367096884'
 
     public async up(queryRunner: QueryRunner): Promise<void> {
+        if (await queryRunner.hasTable('usuarios')) {
+            console.log('EsquemaInicial: las tablas ya existen (base creada con synchronize); se marca como aplicada.');
+            return;
+        }
         // uuid_generate_v4() viene de esta extensión; synchronize la creaba sola, las migraciones no.
         await queryRunner.query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`);
         await queryRunner.query(`CREATE TABLE "categorias" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "nombre" character varying NOT NULL, "descripcion" text, "icono" character varying, "activa" boolean NOT NULL DEFAULT true, CONSTRAINT "UQ_ccdf6cd1a34ea90a7233325063d" UNIQUE ("nombre"), CONSTRAINT "PK_3886a26251605c571c6b4f861fe" PRIMARY KEY ("id"))`);
