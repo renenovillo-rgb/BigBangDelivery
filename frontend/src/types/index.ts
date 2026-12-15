@@ -144,6 +144,8 @@ export interface Producto {
   tipo: TipoItem;
   estado: EstadoProducto;
   motivoRechazo?: string;
+  /** El vendedor lo ocultó del catálogo sin perder la aprobación. */
+  pausado?: boolean;
 
   // Campos para Productos (PERECIBLE y NO_PERECIBLE)
   stock?: number;

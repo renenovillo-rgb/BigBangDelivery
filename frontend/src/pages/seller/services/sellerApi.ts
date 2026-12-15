@@ -27,6 +27,8 @@ export interface ProductPayload {
   modalidadServicio?: ModalidadServicio;
   cuposDiarios?: number;
   imagenUrl?: string;
+  /** true guarda como borrador; false u omitido lo envía a revisión del administrador. */
+  borrador?: boolean;
 }
 
 export interface CreateStoryPayload {
@@ -84,6 +86,8 @@ function sanitizeProductPayload(dto: Partial<ProductPayload>): Partial<ProductPa
 
   const validUrl = sanitizeHttpUrl(dto.imagenUrl);
   if (validUrl) clean.imagenUrl = validUrl;
+
+  if (dto.borrador !== undefined) clean.borrador = dto.borrador;
 
   return clean;
 }
@@ -152,6 +156,13 @@ export const sellerApi = {
     request<Producto>(`/vendedor/productos/${id}`, {
       method: 'PUT',
       body: JSON.stringify(sanitizeProductPayload(dto)),
+    }),
+
+  /** Pausa o reanuda un producto aprobado; no pasa otra vez por revisión. */
+  pausarProducto: (id: string, pausado: boolean) =>
+    request<Producto>(`/vendedor/productos/${id}/pausa`, {
+      method: 'PATCH',
+      body: JSON.stringify({ pausado }),
     }),
 
   deleteProducto: (id: string) =>
