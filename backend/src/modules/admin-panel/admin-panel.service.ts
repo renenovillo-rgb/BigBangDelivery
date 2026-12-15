@@ -7,7 +7,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository, type FindOptionsSelect } from 'typeorm';
+import {
+  DataSource,
+  In,
+  Repository,
+  type EntityManager,
+  type FindOptionsSelect,
+} from 'typeorm';
 import { Tienda, type EstadoTienda } from '../../entities/tienda.entity';
 import { HistoriaProducto, type EstadoHistoria } from '../../entities/historia-producto.entity';
 import { Categoria } from '../../entities/categoria.entity';
@@ -16,10 +22,22 @@ import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity'
 import { User, type EstadoUsuario } from '../users/entities/user.entity';
 import { DetallePedido } from '../../entities/detalle-pedido.entity';
 import { ProductoEntity, EstadoProducto } from '../seller/entities/product.entity';
+import {
+  AuditoriaAdmin,
+  type AccionAuditoria,
+  type EntidadAuditada,
+} from '../../entities/auditoria-admin.entity';
 
 const LIMITE_POR_DEFECTO = 100;
 const LIMITE_MAXIMO = 500;
 const OBSERVACIONES_MAX = 2000;
+
+interface RegistroAuditoria {
+  accion: AccionAuditoria;
+  entidad: EntidadAuditada;
+  entidadId: string;
+  detalle?: Record<string, unknown>;
+}
 
 /** Proyección pública de usuario: nunca incluye hash, cédula ni tokens. */
 const USUARIO_PUBLICO: FindOptionsSelect<User> = {
@@ -43,6 +61,7 @@ export class AdminPanelService {
     @InjectRepository(Pedido) private pedidoRepo: Repository<Pedido>,
     @InjectRepository(SuscripcionVendedor) private suscripcionRepo: Repository<SuscripcionVendedor>,
     @InjectRepository(User) private userRepo: Repository<User>,
+    @InjectRepository(AuditoriaAdmin) private auditoriaRepo: Repository<AuditoriaAdmin>,
     private dataSource: DataSource,
   ) {}
 
@@ -55,17 +74,46 @@ export class AdminPanelService {
     return { skip: (p - 1) * l, take: l };
   }
 
-  /** Auditoría provisional por log estructurado (solo IDs, sin PII). Reemplazar por tabla audit_log. */
-  private auditar(accion: string, adminId: string, detalle: Record<string, unknown>): void {
-    this.logger.log(
-      JSON.stringify({
-        evento: 'ADMIN_AUDIT',
-        accion,
+  /**
+   * Guarda la acción en la bitácora (tabla auditoria_admin). Con `manager` se escribe dentro
+   * de la misma transacción que el cambio: si la auditoría falla, el cambio no se aplica.
+   * Solo IDs y datos de la acción, nunca datos personales del afectado.
+   */
+  private async auditar(
+    adminId: string,
+    registro: RegistroAuditoria,
+    manager?: EntityManager,
+  ): Promise<void> {
+    const repo = manager ? manager.getRepository(AuditoriaAdmin) : this.auditoriaRepo;
+    await repo.save(
+      repo.create({
         adminId,
-        ...detalle,
-        fecha: new Date().toISOString(),
+        accion: registro.accion,
+        entidad: registro.entidad,
+        entidadId: registro.entidadId,
+        detalle: registro.detalle ?? {},
       }),
     );
+    this.logger.log(
+      JSON.stringify({ evento: 'ADMIN_AUDIT', adminId, ...registro }),
+    );
+  }
+
+  /** Productos PUBLICADOS de una tienda: los que el cambio de estado oculta o vuelve a mostrar. */
+  private contarPublicadosDeTienda(manager: EntityManager, vendedorUsuarioId: string) {
+    return manager
+      .getRepository(ProductoEntity)
+      .createQueryBuilder('p')
+      .innerJoin('p.vendedor', 'pv')
+      .where('pv.usuarioId = :usuarioId', { usuarioId: vendedorUsuarioId })
+      .andWhere('p.estado = :estado', { estado: EstadoProducto.PUBLICADO })
+      .getCount();
+  }
+
+  private contarPublicadosDeCategoria(manager: EntityManager, categoriaId: string) {
+    return manager.getRepository(ProductoEntity).count({
+      where: { categoriaId, estado: EstadoProducto.PUBLICADO },
+    });
   }
 
   private esViolacionUnica(error: unknown): boolean {
@@ -114,13 +162,49 @@ export class AdminPanelService {
     return this.tiendasConVendedor().orderBy('t.id', 'ASC').skip(skip).take(take).getMany();
   }
 
-  async updateEstadoTienda(id: string, estado: EstadoTienda, adminId: string) {
-    const res = await this.tiendaRepo.update(id, { estado });
-    if (!res.affected) {
-      throw new NotFoundException(`Tienda con ID ${id} no encontrada`);
+  /**
+   * Cambia el estado de la tienda. No toca sus productos: la regla del catálogo
+   * (aplicarFiltroCatalogoPublico) oculta los de tiendas no aprobadas, así que al
+   * reactivarla vuelven a verse sin que el vendedor tenga que publicarlos de nuevo.
+   */
+  async updateEstadoTienda(id: string, estado: EstadoTienda, adminId: string, motivo?: string) {
+    const motivoLimpio = motivo?.trim() || undefined;
+    if (estado === 'suspendido' && !motivoLimpio) {
+      throw new BadRequestException('Debe indicar el motivo de la suspensión');
     }
-    this.auditar('TIENDA_ESTADO', adminId, { tiendaId: id, estado });
-    return this.obtenerTiendaConVendedor(id);
+
+    const productosPublicados = await this.dataSource.transaction(async (manager) => {
+      const tienda = await manager.findOne(Tienda, {
+        where: { id },
+        select: { id: true, estado: true, vendedorId: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!tienda) {
+        throw new NotFoundException(`Tienda con ID ${id} no encontrada`);
+      }
+
+      await manager.update(Tienda, id, { estado });
+      const publicados = await this.contarPublicadosDeTienda(manager, tienda.vendedorId);
+      await this.auditar(
+        adminId,
+        {
+          accion: 'TIENDA_ESTADO',
+          entidad: 'tienda',
+          entidadId: id,
+          detalle: {
+            estadoAnterior: tienda.estado,
+            estado,
+            productosPublicados: publicados,
+            ...(motivoLimpio ? { motivo: motivoLimpio } : {}),
+          },
+        },
+        manager,
+      );
+      return publicados;
+    });
+
+    const tienda = await this.obtenerTiendaConVendedor(id);
+    return { ...tienda, productosPublicados };
   }
 
   // ───────────────────────── Historias / Moderación ─────────────────────────
@@ -153,7 +237,12 @@ export class AdminPanelService {
     if (!res.affected) {
       throw new NotFoundException(`Historia con ID ${id} no encontrada`);
     }
-    this.auditar('HISTORIA_MODERADA', adminId, { historiaId: id, estado });
+    await this.auditar(adminId, {
+      accion: 'HISTORIA_MODERADA',
+      entidad: 'historia',
+      entidadId: id,
+      detalle: { estado, ...(observaciones ? { observaciones } : {}) },
+    });
     return this.historiaRepo.findOne({ where: { id } });
   }
 
@@ -175,7 +264,12 @@ export class AdminPanelService {
         icono: data.icono,
       });
       const guardada = await this.categoriaRepo.save(cat);
-      this.auditar('CATEGORIA_CREADA', adminId, { categoriaId: guardada.id });
+      await this.auditar(adminId, {
+        accion: 'CATEGORIA_CREADA',
+        entidad: 'categoria',
+        entidadId: guardada.id,
+        detalle: { nombre: guardada.nombre },
+      });
       return guardada;
     } catch (error) {
       if (this.esViolacionUnica(error)) {
@@ -201,19 +295,42 @@ export class AdminPanelService {
       throw new BadRequestException('Debe enviar al menos un campo a actualizar');
     }
 
+    let productosPublicados: number | undefined;
     try {
-      const res = await this.categoriaRepo.update(id, cambios);
-      if (!res.affected) {
-        throw new NotFoundException(`Categoría con ID ${id} no encontrada`);
-      }
+      productosPublicados = await this.dataSource.transaction(async (manager) => {
+        const res = await manager.update(Categoria, id, cambios);
+        if (!res.affected) {
+          throw new NotFoundException(`Categoría con ID ${id} no encontrada`);
+        }
+        // Solo interesa el conteo cuando cambia la visibilidad de sus productos.
+        const publicados =
+          cambios.activa !== undefined
+            ? await this.contarPublicadosDeCategoria(manager, id)
+            : undefined;
+        await this.auditar(
+          adminId,
+          {
+            accion: 'CATEGORIA_ACTUALIZADA',
+            entidad: 'categoria',
+            entidadId: id,
+            detalle: {
+              campos: Object.keys(cambios),
+              ...(cambios.activa !== undefined ? { activa: cambios.activa } : {}),
+              ...(publicados !== undefined ? { productosPublicados: publicados } : {}),
+            },
+          },
+          manager,
+        );
+        return publicados;
+      });
     } catch (error) {
       if (this.esViolacionUnica(error)) {
         throw new ConflictException('Ya existe una categoría con ese nombre');
       }
       throw error;
     }
-    this.auditar('CATEGORIA_ACTUALIZADA', adminId, { categoriaId: id, campos: Object.keys(cambios) });
-    return this.categoriaRepo.findOne({ where: { id } });
+    const categoria = await this.categoriaRepo.findOne({ where: { id } });
+    return productosPublicados !== undefined ? { ...categoria, productosPublicados } : categoria;
   }
 
   // ───────────────────────── Usuarios ─────────────────────────
@@ -252,10 +369,19 @@ export class AdminPanelService {
       }
 
       await manager.update(User, id, { estado });
+      await this.auditar(
+        adminActualId,
+        {
+          accion: 'USUARIO_ESTADO',
+          entidad: 'usuario',
+          entidadId: id,
+          detalle: { estadoAnterior: usuario.estado, estado },
+        },
+        manager,
+      );
       return manager.findOne(User, { where: { id }, select: USUARIO_PUBLICO });
     });
 
-    this.auditar('USUARIO_ESTADO', adminActualId, { usuarioId: id, estado });
     return resultado;
   }
 
@@ -342,6 +468,17 @@ export class AdminPanelService {
         await manager.save(productos);
       }
 
+      await this.auditar(
+        adminId,
+        {
+          accion: 'PEDIDO_CANCELADO',
+          entidad: 'pedido',
+          entidadId: id,
+          detalle: { requiereReembolso, productosRepuestos },
+        },
+        manager,
+      );
+
       return {
         message: 'Pedido cancelado y stock devuelto exitosamente',
         requiereReembolso,
@@ -356,16 +493,27 @@ export class AdminPanelService {
       };
     });
 
-    this.auditar('PEDIDO_CANCELADO', adminId, {
-      pedidoId: id,
-      requiereReembolso: resultado.requiereReembolso,
-      productosRepuestos: resultado.productosRepuestos,
-    });
     return {
       message: resultado.message,
       requiereReembolso: resultado.requiereReembolso,
       pedido: resultado.pedido,
     };
+  }
+
+  // ───────────────────────── Auditoría ─────────────────────────
+
+  /** Bitácora de acciones, la más reciente primero, con el nombre del administrador que actuó. */
+  async getAuditoria(page = 1, limit = LIMITE_POR_DEFECTO) {
+    const { skip, take } = this.paginacion(page, limit);
+    return this.auditoriaRepo
+      .createQueryBuilder('a')
+      .leftJoin('a.admin', 'adm')
+      .addSelect(['adm.id', 'adm.nombres', 'adm.apellidos'])
+      .orderBy('a.fecha', 'DESC')
+      .addOrderBy('a.id', 'ASC')
+      .skip(skip)
+      .take(take)
+      .getMany();
   }
 
   // ───────────────────────── Suscripciones ─────────────────────────

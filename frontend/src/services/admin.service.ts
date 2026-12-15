@@ -24,6 +24,31 @@ export interface AdminTienda extends Tienda {
   vendedor?: Pick<Usuario, 'id' | 'nombres' | 'apellidos' | 'email'>;
 }
 
+/**
+ * Respuesta al cambiar el estado de una tienda o categoría: incluye cuántos productos
+ * publicados dejan de verse (o vuelven a verse) en el catálogo con ese cambio.
+ */
+export type ConProductosAfectados<T> = T & { productosPublicados?: number };
+
+export type AccionAuditoria =
+  | 'TIENDA_ESTADO'
+  | 'HISTORIA_MODERADA'
+  | 'CATEGORIA_CREADA'
+  | 'CATEGORIA_ACTUALIZADA'
+  | 'USUARIO_ESTADO'
+  | 'PEDIDO_CANCELADO';
+
+export interface RegistroAuditoria {
+  id: string;
+  adminId: string | null;
+  admin?: Pick<Usuario, 'id' | 'nombres' | 'apellidos'> | null;
+  accion: AccionAuditoria;
+  entidad: 'tienda' | 'historia' | 'categoria' | 'usuario' | 'pedido';
+  entidadId: string;
+  detalle: Record<string, unknown>;
+  fecha: string;
+}
+
 export type AdminUsuario = Omit<Usuario, 'numeroCedula' | 'telefono'> & {
   numeroCedula?: string;
   telefono?: string;
@@ -124,16 +149,16 @@ export const adminService = {
   // Tiendas
   getTiendas: (): Promise<AdminTienda[]> => requestJson<AdminTienda[]>('/admin/stores'),
 
+  /** `motivo` es obligatorio al suspender: el backend lo guarda en la bitácora. */
   updateEstadoTienda: (
     id: string,
     estado: EstadoTienda,
     motivo?: string,
-  ): Promise<AdminTienda> => {
-    // El DTO del backend (UpdateEstadoTiendaDto) usa forbidNonWhitelisted y solo acepta { estado }.
-    void motivo;
-    return requestJson<AdminTienda>(`/admin/stores/${id}/status`, {
+  ): Promise<ConProductosAfectados<AdminTienda>> => {
+    const motivoLimpio = motivo?.trim();
+    return requestJson<ConProductosAfectados<AdminTienda>>(`/admin/stores/${id}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ estado }),
+      body: JSON.stringify({ estado, ...(motivoLimpio ? { motivo: motivoLimpio } : {}) }),
     });
   },
 
@@ -165,8 +190,11 @@ export const adminService = {
       body: JSON.stringify(data),
     }),
 
-  updateCategoria: (id: string, data: UpdateCategoriaInput): Promise<Categoria> =>
-    requestJson<Categoria>(`/admin/categories/${id}`, {
+  updateCategoria: (
+    id: string,
+    data: UpdateCategoriaInput,
+  ): Promise<ConProductosAfectados<Categoria>> =>
+    requestJson<ConProductosAfectados<Categoria>>(`/admin/categories/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(data),
     }),
@@ -187,6 +215,10 @@ export const adminService = {
     requestJson<CancelarPedidoResponse>(`/admin/orders/${id}/cancel`, {
       method: 'PATCH',
     }),
+
+  // Bitácora de acciones administrativas
+  getAuditoria: (limit = 20): Promise<RegistroAuditoria[]> =>
+    requestJson<RegistroAuditoria[]>(`/admin/audit?limit=${limit}`),
 
   // Suscripciones
   getSuscripciones: (): Promise<AdminSuscripcion[]> =>

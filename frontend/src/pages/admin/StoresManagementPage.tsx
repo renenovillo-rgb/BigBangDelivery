@@ -31,7 +31,13 @@ import {
   PageHeading,
   Pill,
 } from './components/ui';
-import { extractErrorMessage, inputCls, money, normalizeEstado } from './components/utils';
+import {
+  avisoCatalogo,
+  extractErrorMessage,
+  inputCls,
+  money,
+  normalizeEstado,
+} from './components/utils';
 
 type Filter = 'todos' | EstadoTienda;
 
@@ -154,18 +160,27 @@ export const StoresManagementPage = () => {
       ? tiendas.length
       : tiendas.filter((tienda) => normalizeEstado(tienda.estado) === id).length;
 
-  const handleStatusChange = async (tienda: AdminTienda, estado: EstadoTienda) => {
+  const handleStatusChange = async (
+    tienda: AdminTienda,
+    estado: EstadoTienda,
+    motivo?: string,
+  ) => {
     setBusyId(tienda.id);
     setFeedback(null);
     try {
-      const updated = await adminService.updateEstadoTienda(tienda.id, estado);
+      const { productosPublicados, ...updated } = await adminService.updateEstadoTienda(
+        tienda.id,
+        estado,
+        motivo,
+      );
       setTiendas((prev) => prev.map((item) => (item.id === tienda.id ? updated : item)));
+      const aviso = avisoCatalogo(productosPublicados, estado === 'aprobado');
       setFeedback({
         type: 'success',
         message:
           estado === 'aprobado'
-            ? `Tienda “${tienda.nombreComercial}” aprobada.`
-            : `Tienda “${tienda.nombreComercial}” suspendida.`,
+            ? `Tienda “${tienda.nombreComercial}” aprobada.${aviso}`
+            : `Tienda “${tienda.nombreComercial}” suspendida.${aviso}`,
       });
       await refreshPendingCount();
     } catch (err) {
@@ -353,10 +368,11 @@ export const StoresManagementPage = () => {
       {toSuspend && (
         <ConfirmModal
           title={`Suspender “${toSuspend.nombreComercial}”`}
-          text="La tienda pasará a estado suspendido y dejará de mostrarse activa en la plataforma."
+          text="La tienda pasará a estado suspendido y sus productos dejarán de mostrarse en el catálogo hasta que la reactives."
           confirmLabel="Sí, suspender"
           busy={busyId === toSuspend.id}
-          onConfirm={() => handleStatusChange(toSuspend, 'suspendido')}
+          reason={{ placeholder: 'Ej: reclamos reiterados por productos en mal estado.' }}
+          onConfirm={(motivo) => handleStatusChange(toSuspend, 'suspendido', motivo)}
           onClose={() => setToSuspend(null)}
         />
       )}

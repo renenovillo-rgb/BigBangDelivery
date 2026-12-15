@@ -47,6 +47,7 @@ import {
   StatCard,
 } from './components/ui';
 import {
+  avisoCatalogo,
   daysUntil,
   extractErrorMessage,
   money,
@@ -153,19 +154,24 @@ export const StoreDetailPage = () => {
     setSuspending(false);
   };
 
-  const handleUpdateStoreStatus = async (estado: EstadoTienda) => {
+  const handleUpdateStoreStatus = async (estado: EstadoTienda, motivo?: string) => {
     if (!tienda) return;
     setBusy(true);
     setFeedback(null);
     try {
-      const updated = await adminService.updateEstadoTienda(tienda.id, estado);
+      const { productosPublicados, ...updated } = await adminService.updateEstadoTienda(
+        tienda.id,
+        estado,
+        motivo,
+      );
       setTienda(updated);
+      const aviso = avisoCatalogo(productosPublicados, estado === 'aprobado');
       setFeedback({
         type: 'success',
         message:
           estado === 'aprobado'
-            ? `Tienda “${tienda.nombreComercial}” aprobada correctamente.`
-            : `Tienda “${tienda.nombreComercial}” suspendida correctamente.`,
+            ? `Tienda “${tienda.nombreComercial}” aprobada correctamente.${aviso}`
+            : `Tienda “${tienda.nombreComercial}” suspendida correctamente.${aviso}`,
       });
       await refreshPendingCount();
     } catch (err) {
@@ -516,10 +522,16 @@ export const StoreDetailPage = () => {
               ? `Rechazar a “${tienda.nombreComercial}”`
               : `Suspender “${tienda.nombreComercial}”`
           }
-          text="La tienda pasará a estado suspendido y no operará en la plataforma hasta ser reactivada."
+          text="La tienda pasará a estado suspendido y sus productos dejarán de mostrarse en el catálogo hasta que sea reactivada."
           confirmLabel={estadoNorm === 'pendiente' ? 'Sí, rechazar' : 'Sí, suspender'}
           busy={busy}
-          onConfirm={() => handleUpdateStoreStatus('suspendido')}
+          reason={{
+            placeholder:
+              estadoNorm === 'pendiente'
+                ? 'Ej: el RUC no coincide con la actividad comercial registrada.'
+                : 'Ej: reclamos reiterados por productos en mal estado.',
+          }}
+          onConfirm={(motivo) => handleUpdateStoreStatus('suspendido', motivo)}
           onClose={closeSuspend}
         />
       )}

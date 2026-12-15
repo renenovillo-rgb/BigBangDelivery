@@ -6,6 +6,8 @@ import { SolicitudPerfilEntity } from './entities/solicitud-perfil.entity';
 import { SolicitudHistoriaEntity } from './entities/solicitud-historia.entity';
 import { SellerController } from './controller/seller.controller';
 import { SellerService } from './service/seller.service';
+import { Tienda } from '../../entities/tienda.entity';
+import { Categoria } from '../../entities/categoria.entity';
 
 @Module({
   imports: [
@@ -14,6 +16,8 @@ import { SellerService } from './service/seller.service';
       ProductoEntity,
       SolicitudPerfilEntity,
       SolicitudHistoriaEntity,
+      Tienda,
+      Categoria,
     ]),
   ],
   controllers: [SellerController],
