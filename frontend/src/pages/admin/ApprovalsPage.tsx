@@ -276,7 +276,9 @@ export const ApprovalsPage = () => {
         type: 'success',
         message:
           decision === 'APROBAR'
-            ? `“${producto.nombre}” fue aprobado y ya se muestra en el catálogo.`
+            ? normalizeEstado(producto.tienda?.estado) === 'aprobado'
+              ? `“${producto.nombre}” fue aprobado y ya se muestra en el catálogo.`
+              : `“${producto.nombre}” fue aprobado. Se mostrará en el catálogo cuando la tienda esté aprobada.`
             : retirado
               ? `“${producto.nombre}” fue retirado del catálogo. El vendedor verá el motivo.`
               : `“${producto.nombre}” fue rechazado. El vendedor verá el motivo para corregirlo.`,

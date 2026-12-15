@@ -103,6 +103,7 @@ export const Field = ({ label, icon: Icon, hint, error, children, className = ''
 
 export const Switch = ({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) => (
   <button
+    type="button"
     role="switch"
     aria-checked={checked}
     aria-label={label}

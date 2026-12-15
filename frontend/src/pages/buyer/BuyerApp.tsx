@@ -11,10 +11,10 @@ import type { LucideIcon } from 'lucide-react';
 import logoHorizonte from './assets/logoHorizonte.jpg';
 import { ViewSwitcher } from '../../components/ViewSwitcher';
 import { usePublicSeller } from '../../platform/platformContext';
-import {
-  MOCK_ORDERS, PRODUCT_CATEGORIES, PRODUCTS, SERVICE_CATEGORIES, SERVICES,
-} from './catalog';
+import { MOCK_ORDERS, PRODUCTS, SERVICES } from './catalog';
 import type { Category, Order, OrderStatus, Product, Seller, Service } from './catalog';
+import { useCatalogoComprador } from './catalogoAdapter';
+import type { CatalogoComprador } from './catalogoAdapter';
 
 /* ------------------------------------------------------------------ */
 /*  Paleta: crema #F7F3E8 · verde musgo #4F6F52 · salvia #86A789        */
@@ -29,7 +29,7 @@ type Setter<T> = Dispatch<SetStateAction<T>>;
 interface BillingForm { cedula: string; nombre: string; telefono: string; direccion: string }
 interface Billing extends BillingForm { docType: string }
 interface Selection { qty: number; optionIdx: number; notes: string }
-interface Totals { subtotal: number; discount: number; delivery: number; iva: number; total: number }
+interface Totals { subtotal: number; discount: number; delivery: number; iva: number; ivaRate: number; total: number }
 
 const SCREENS: { id: ScreenId; label: string; icon: LucideIcon }[] = [
   { id: 'welcome', label: 'Recepción', icon: Sprout },
@@ -45,6 +45,9 @@ const money = (n: number) => `$${n.toFixed(2)}`;
 const DELIVERY_FEE = 2.5;
 const FREE_DELIVERY_FROM = 20;
 const IVA = 0.15;
+/* Las calificaciones aún no existen en la API: un ítem sin calificaciones se muestra como "Nuevo". */
+const ratingLabel = (r: number) => (r > 0 ? r.toFixed(1) : 'Nuevo');
+const ivaLabel = (rate: number) => `IVA (${Math.round(rate * 100)}%)`;
 
 /* ------------------------------ Piezas base ------------------------------ */
 
@@ -346,8 +349,10 @@ const ProductCard = ({ p, onOpen }: { p: Product; onOpen: (id: string) => void }
       onClick={() => onOpen(p.id)}
       className="group flex flex-col overflow-hidden rounded-3xl bg-white text-left shadow-sm ring-1 ring-black/5 transition active:scale-[0.98] hover:-translate-y-0.5 hover:shadow-md"
     >
-      <div className={`relative flex h-32 items-center justify-center bg-gradient-to-br sm:h-40 ${p.tone}`}>
-        <Icon className={`h-14 w-14 sm:h-16 sm:w-16 ${p.iconColor} transition group-hover:scale-110`} strokeWidth={1.4} />
+      <div className={`relative flex h-32 items-center justify-center overflow-hidden bg-gradient-to-br sm:h-40 ${p.tone}`}>
+        {p.image
+          ? <img src={p.image} alt="" loading="lazy" className="h-full w-full object-cover transition group-hover:scale-105" />
+          : <Icon className={`h-14 w-14 sm:h-16 sm:w-16 ${p.iconColor} transition group-hover:scale-110`} strokeWidth={1.4} />}
         {p.own && (
           <span className="absolute left-2 top-2 flex items-center gap-1 rounded-full bg-[#4F6F52] px-2 py-1 text-[9px] font-bold uppercase tracking-wide text-[#F7F3E8]">
             <Sprout className="h-3 w-3" /> Producción propia
@@ -360,7 +365,8 @@ const ProductCard = ({ p, onOpen }: { p: Product; onOpen: (id: string) => void }
       <div className="flex flex-1 flex-col p-3.5">
         <h3 className="line-clamp-2 min-h-[2.5rem] text-sm font-bold leading-snug text-[#2F3A2F]">{p.name}</h3>
         <div className="mt-1.5 flex items-center gap-1 text-xs text-[#2F3A2F]/55">
-          <Star className="h-3.5 w-3.5 fill-[#D9A441] text-[#D9A441]" /> {p.rating}
+          <Star className="h-3.5 w-3.5 fill-[#D9A441] text-[#D9A441]" /> {ratingLabel(p.rating)}
+          {p.real && p.seller && <span className="truncate">· {p.seller.name}</span>}
         </div>
         <div className="mt-auto flex items-center justify-between pt-2">
           <span className="text-base font-extrabold text-[#4F6F52]">
@@ -496,7 +502,7 @@ const CategoryBar = ({ categories, catId, subId, allLabel, onCat, onSub }: {
         })}
       </div>
 
-      {current && (
+      {current && current.subs.length > 0 && (
         <div className="-mx-4 mt-2.5 flex items-center gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:rounded-2xl sm:bg-white/60 sm:p-2.5">
           <ChevronRight className="h-4 w-4 shrink-0 text-[#86A789]" />
           <button onClick={() => onSub('')} aria-pressed={!subId} className={subChip(!subId)}>Todas</button>
@@ -515,8 +521,10 @@ const ServiceCard = ({ s, onOpen }: { s: Service; onOpen: (id: string) => void }
   const Icon = s.icon;
   return (
     <article className="flex flex-col overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-black/5 transition hover:-translate-y-0.5 hover:shadow-md">
-      <div className={`relative flex h-28 items-center justify-center bg-gradient-to-br sm:h-32 ${s.tone}`}>
-        <Icon className={`h-12 w-12 sm:h-14 sm:w-14 ${s.iconColor}`} strokeWidth={1.4} />
+      <div className={`relative flex h-28 items-center justify-center overflow-hidden bg-gradient-to-br sm:h-32 ${s.tone}`}>
+        {s.image
+          ? <img src={s.image} alt="" loading="lazy" className="h-full w-full object-cover" />
+          : <Icon className={`h-12 w-12 sm:h-14 sm:w-14 ${s.iconColor}`} strokeWidth={1.4} />}
         <span className="absolute left-2.5 top-2.5 flex items-center gap-1 rounded-full bg-[#4F6F52] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[#F7F3E8]">
           <BadgeCheck className="h-3.5 w-3.5" /> Aprobado
         </span>
@@ -526,7 +534,7 @@ const ServiceCard = ({ s, onOpen }: { s: Service; onOpen: (id: string) => void }
         <p className="mt-0.5 text-xs font-medium text-[#4F6F52]">{s.provider}</p>
         <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-[#2F3A2F]/60">{s.description}</p>
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#2F3A2F]/60">
-          <span className="flex items-center gap-1"><Star className="h-3.5 w-3.5 fill-[#D9A441] text-[#D9A441]" /> {s.rating.toFixed(1)} · {s.jobs} trabajos</span>
+          <span className="flex items-center gap-1"><Star className="h-3.5 w-3.5 fill-[#D9A441] text-[#D9A441]" /> {ratingLabel(s.rating)}{s.jobs > 0 && <> · {s.jobs} trabajos</>}</span>
           <span className="flex items-center gap-1"><MapPin className="h-3.5 w-3.5 text-[#86A789]" /> {s.zone}</span>
         </div>
         <div className="mt-auto flex items-center justify-between gap-3 pt-4">
@@ -763,9 +771,9 @@ const SettingsView = ({ settings, setSettings }: { settings: SettingsState; setS
   </section>
 );
 
-const HomeScreen = ({ go, openProduct, openService, form, itemCount, browse, setBrowse }: {
+const HomeScreen = ({ go, openProduct, openService, form, itemCount, browse, setBrowse, catalogo }: {
   go: Go; openProduct: (id: string) => void; openService: (id: string) => void; form: BillingForm; itemCount: number;
-  browse: Browse; setBrowse: Setter<Browse>;
+  browse: Browse; setBrowse: Setter<Browse>; catalogo: CatalogoComprador;
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(isDesktop);
   const { section, catId, subId } = browse;
@@ -793,12 +801,14 @@ const HomeScreen = ({ go, openProduct, openService, form, itemCount, browse, set
 
   const isServices = section === 'servicios';
   const isCatalog = section === 'productos' || isServices;
-  const categories = isServices ? SERVICE_CATEGORIES : PRODUCT_CATEGORIES;
+  const categories = isServices ? catalogo.serviceCategories : catalogo.productCategories;
+  // "Producción propia" solo existe en los datos de ejemplo; los productos reales son de cada tienda.
+  const hasOwn = catalogo.products.some((p) => p.own);
   const q = query.trim().toLowerCase();
   const inCategory = (categoryId: string, sub: string) => (!catId || categoryId === catId) && (!subId || sub === subId);
 
-  const products = PRODUCTS.filter((p) => inCategory(p.categoryId, p.subId) && (!ownOnly || p.own) && p.name.toLowerCase().includes(q));
-  const services = SERVICES.filter((s) => inCategory(s.categoryId, s.subId) && `${s.title} ${s.provider}`.toLowerCase().includes(q));
+  const products = catalogo.products.filter((p) => inCategory(p.categoryId, p.subId) && (!ownOnly || p.own) && `${p.name} ${p.seller?.name ?? ''}`.toLowerCase().includes(q));
+  const services = catalogo.services.filter((s) => inCategory(s.categoryId, s.subId) && `${s.title} ${s.provider}`.toLowerCase().includes(q));
   const resultCount = isServices ? services.length : products.length;
 
   const currentCat = categories.find((c) => c.id === catId);
@@ -926,10 +936,10 @@ const HomeScreen = ({ go, openProduct, openService, form, itemCount, browse, set
                   <p className="text-xs text-[#2F3A2F]/55 sm:text-sm">
                     {resultCount} {isServices ? (resultCount === 1 ? 'servicio' : 'servicios') : (resultCount === 1 ? 'producto' : 'productos')}
                     {' · '}
-                    {isServices ? 'Profesionales aprobados por la administración' : 'Producción propia y agricultores aliados'}
+                    {isServices ? 'Profesionales aprobados por la administración' : hasOwn ? 'Producción propia y agricultores aliados' : 'Tiendas aprobadas por la administración'}
                   </p>
                 </div>
-                {!isServices && (
+                {!isServices && hasOwn && (
                   <button
                     onClick={() => setOwnOnly((v) => !v)}
                     aria-pressed={ownOnly}
@@ -940,7 +950,17 @@ const HomeScreen = ({ go, openProduct, openService, form, itemCount, browse, set
                 )}
               </div>
 
-              {resultCount ? (
+              {catalogo.origen === 'demo' && (
+                <p role="status" className="mb-4 rounded-2xl bg-[#F6E7C1] px-4 py-3 text-xs text-[#7A5A12] sm:text-sm">
+                  No pudimos conectar con el servidor: estás viendo un catálogo de ejemplo.
+                </p>
+              )}
+
+              {catalogo.origen === 'cargando' ? (
+                <div role="status" className="flex items-center justify-center gap-2 rounded-3xl bg-white p-8 text-sm text-[#2F3A2F]/55">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Cargando el catálogo…
+                </div>
+              ) : resultCount ? (
                 isServices ? (
                   <div className="grid gap-4 sm:grid-cols-2 sm:gap-5 xl:grid-cols-3">
                     {services.map((s) => <ServiceCard key={s.id} s={s} onOpen={openService} />)}
@@ -952,7 +972,9 @@ const HomeScreen = ({ go, openProduct, openService, form, itemCount, browse, set
                 )
               ) : (
                 <div className="rounded-3xl bg-white p-8 text-center text-sm text-[#2F3A2F]/55">
-                  No encontramos resultados{query ? <> para “{query}”</> : ' en esta categoría'}.
+                  {!query && !catId && catalogo.origen === 'api'
+                    ? (isServices ? 'Todavía no hay servicios publicados. Vuelve pronto.' : 'Todavía no hay productos publicados. Vuelve pronto.')
+                    : <>No encontramos resultados{query ? <> para “{query}”</> : ' en esta categoría'}.</>}
                 </div>
               )}
             </>
@@ -1061,7 +1083,7 @@ const SellerProfile = ({ seller, tone, iconColor, Icon, countLabel }: {
       <div className="mt-4 grid grid-cols-3 gap-2.5 text-center">
         <div className="rounded-2xl bg-[#F7F3E8] px-2 py-3">
           <div className="flex items-center justify-center gap-1 text-lg font-extrabold text-[#2F3A2F]">
-            <Star className="h-4 w-4 fill-[#D9A441] text-[#D9A441]" /> {seller.rating.toFixed(1)}
+            <Star className="h-4 w-4 fill-[#D9A441] text-[#D9A441]" /> {ratingLabel(seller.rating)}
           </div>
           <div className="text-[10px] font-medium uppercase tracking-wide text-[#6B7A6B]">Puntuación</div>
         </div>
@@ -1169,7 +1191,10 @@ const DetailScreen = ({ go, product, selection, setSelection, onAdd }: {
   const subtotal = option.price * qty;
   const Icon = product.icon;
   const isLettuce = product.id === 'lechuga';
-  const seller = usePublicSeller(product.sellerId);
+  const demoSeller = usePublicSeller(product.sellerId);
+  const seller = product.seller ?? demoSeller;
+  // Con stock controlado no se puede pedir más de lo disponible.
+  const maxQty = product.stock ?? Infinity;
 
   return (
     <div className="min-h-screen bg-[#F7F3E8] pb-28">
@@ -1183,9 +1208,13 @@ const DetailScreen = ({ go, product, selection, setSelection, onAdd }: {
             backLabel="Volver al producto"
             main={
               <div className={`relative flex h-full items-center justify-center bg-gradient-to-br pb-12 ${product.tone}`}>
-                <div className="h-52 w-52 sm:h-72 sm:w-72 lg:h-96 lg:w-96">
-                  {isLettuce ? <LettuceIllustration /> : <Icon className={`h-full w-full ${product.iconColor}`} strokeWidth={1} />}
-                </div>
+                {product.image ? (
+                  <img src={product.image} alt={product.name} className="absolute inset-0 h-full w-full object-cover" />
+                ) : (
+                  <div className="h-52 w-52 sm:h-72 sm:w-72 lg:h-96 lg:w-96">
+                    {isLettuce ? <LettuceIllustration /> : <Icon className={`h-full w-full ${product.iconColor}`} strokeWidth={1} />}
+                  </div>
+                )}
                 <button aria-label="Favorito" className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/80 shadow-sm">
                   <Heart className="h-5 w-5 text-[#4F6F52]" />
                 </button>
@@ -1206,8 +1235,12 @@ const DetailScreen = ({ go, product, selection, setSelection, onAdd }: {
             <div>
               <h1 className="text-2xl font-extrabold leading-tight text-[#2F3A2F] sm:text-4xl">{product.name}</h1>
               <div className="mt-2 flex items-center gap-4 text-xs text-[#2F3A2F]/60 sm:text-sm">
-                <span className="flex items-center gap-1"><Star className="h-4 w-4 fill-[#D9A441] text-[#D9A441]" /> {product.rating}</span>
-                <span className="flex items-center gap-1"><Clock className="h-4 w-4" /> Entrega hoy</span>
+                <span className="flex items-center gap-1"><Star className="h-4 w-4 fill-[#D9A441] text-[#D9A441]" /> {ratingLabel(product.rating)}</span>
+                {product.real ? (
+                  <span className="flex items-center gap-1"><Store className="h-4 w-4" /> {seller.name}</span>
+                ) : (
+                  <span className="flex items-center gap-1"><Clock className="h-4 w-4" /> Entrega hoy</span>
+                )}
               </div>
             </div>
             <div className="shrink-0 text-right">
@@ -1218,11 +1251,11 @@ const DetailScreen = ({ go, product, selection, setSelection, onAdd }: {
 
           <div className="mt-5 rounded-3xl bg-white p-4 ring-1 ring-black/5 sm:p-5">
             <div className="mb-2 flex items-center gap-2 text-sm font-bold text-[#2F3A2F]">
-              <Droplets className="h-4 w-4 text-[#4F6F52]" /> Origen {isLettuce ? 'hidropónico' : 'orgánico'}
+              <Droplets className="h-4 w-4 text-[#4F6F52]" /> {product.real ? 'Sobre el producto' : <>Origen {isLettuce ? 'hidropónico' : 'orgánico'}</>}
             </div>
             <p className="text-[13px] leading-relaxed text-[#2F3A2F]/70 sm:text-sm">{product.origin}</p>
             <div className="mt-3 flex flex-wrap gap-2">
-              {['Sin pesticidas', 'Cosecha del día', 'Empaque reciclable'].map((t) => (
+              {(product.tags ?? ['Sin pesticidas', 'Cosecha del día', 'Empaque reciclable']).map((t) => (
                 <span key={t} className="rounded-full bg-[#DCE8D2] px-2.5 py-1 text-[11px] font-semibold text-[#3E5C41]">{t}</span>
               ))}
             </div>
@@ -1247,7 +1280,12 @@ const DetailScreen = ({ go, product, selection, setSelection, onAdd }: {
 
           {/* Cantidad */}
           <div className="mt-6 flex items-center justify-between rounded-3xl bg-white p-4 ring-1 ring-black/5">
-            <span className="text-sm font-bold text-[#2F3A2F]">Cantidad</span>
+            <span className="text-sm font-bold text-[#2F3A2F]">
+              Cantidad
+              {product.stock != null && product.stock <= 10 && (
+                <span className="ml-2 text-xs font-medium text-[#B7792B]">Quedan {product.stock}</span>
+              )}
+            </span>
             <div className="flex items-center gap-4">
               <button
                 onClick={() => setSelection((s) => ({ ...s, qty: Math.max(1, s.qty - 1) }))}
@@ -1258,9 +1296,10 @@ const DetailScreen = ({ go, product, selection, setSelection, onAdd }: {
               </button>
               <span className="w-6 text-center text-lg font-extrabold text-[#2F3A2F]">{qty}</span>
               <button
-                onClick={() => setSelection((s) => ({ ...s, qty: s.qty + 1 }))}
+                onClick={() => setSelection((s) => ({ ...s, qty: Math.min(maxQty, s.qty + 1) }))}
+                disabled={qty >= maxQty}
                 aria-label="Sumar"
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-[#4F6F52] text-[#F7F3E8] transition active:scale-90"
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-[#4F6F52] text-[#F7F3E8] transition active:scale-90 disabled:opacity-40"
               >
                 <Plus className="h-5 w-5" />
               </button>
@@ -1297,7 +1336,8 @@ const SERVICE_STEPS = [
 
 const ServiceDetailScreen = ({ go, service }: { go: Go; service: Service }) => {
   const [requesting, setRequesting] = useState(false);
-  const seller = usePublicSeller(service.sellerId);
+  const demoSeller = usePublicSeller(service.sellerId);
+  const seller = service.seller ?? demoSeller;
   const Icon = service.icon;
 
   return (
@@ -1311,7 +1351,9 @@ const ServiceDetailScreen = ({ go, service }: { go: Go; service: Service }) => {
             backLabel="Volver al servicio"
             main={
               <div className={`relative flex h-full items-center justify-center bg-gradient-to-br pb-12 ${service.tone}`}>
-                <Icon className={`h-44 w-44 sm:h-60 sm:w-60 lg:h-72 lg:w-72 ${service.iconColor}`} strokeWidth={0.9} />
+                {service.image
+                  ? <img src={service.image} alt={service.title} className="absolute inset-0 h-full w-full object-cover" />
+                  : <Icon className={`h-44 w-44 sm:h-60 sm:w-60 lg:h-72 lg:w-72 ${service.iconColor}`} strokeWidth={0.9} />}
                 <span className="absolute left-4 top-4 flex items-center gap-1.5 rounded-full bg-[#4F6F52] px-3 py-1.5 text-[11px] font-semibold text-[#F7F3E8] shadow sm:text-xs">
                   <BadgeCheck className="h-3.5 w-3.5" /> Aprobado por la administración
                 </span>
@@ -1327,7 +1369,7 @@ const ServiceDetailScreen = ({ go, service }: { go: Go; service: Service }) => {
               <h1 className="text-2xl font-extrabold leading-tight text-[#2F3A2F] sm:text-4xl">{service.title}</h1>
               <p className="mt-1 text-sm font-semibold text-[#4F6F52]">{service.provider}</p>
               <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#2F3A2F]/60 sm:text-sm">
-                <span className="flex items-center gap-1"><Star className="h-4 w-4 fill-[#D9A441] text-[#D9A441]" /> {service.rating.toFixed(1)} · {service.jobs} trabajos</span>
+                <span className="flex items-center gap-1"><Star className="h-4 w-4 fill-[#D9A441] text-[#D9A441]" /> {ratingLabel(service.rating)}{service.jobs > 0 && <> · {service.jobs} trabajos</>}</span>
                 <span className="flex items-center gap-1"><MapPin className="h-4 w-4 text-[#86A789]" /> {service.zone}</span>
               </div>
             </div>
@@ -1413,9 +1455,10 @@ const CartScreen = ({ go, product, selection, setSelection, totals, coupon, setC
                   </button>
                   <span className="w-5 text-center text-sm font-bold">{selection.qty}</span>
                   <button
-                    onClick={() => setSelection((s) => ({ ...s, qty: s.qty + 1 }))}
+                    onClick={() => setSelection((s) => ({ ...s, qty: Math.min(product.stock ?? Infinity, s.qty + 1) }))}
+                    disabled={selection.qty >= (product.stock ?? Infinity)}
                     aria-label="Sumar"
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-[#4F6F52] text-[#F7F3E8]"
+                    className="flex h-8 w-8 items-center justify-center rounded-full bg-[#4F6F52] text-[#F7F3E8] disabled:opacity-40"
                   >
                     <Plus className="h-4 w-4" />
                   </button>
@@ -1458,7 +1501,7 @@ const CartScreen = ({ go, product, selection, setSelection, totals, coupon, setC
             <SummaryRow label="Subtotal" value={money(totals.subtotal)} />
             {couponApplied && <SummaryRow label="Descuento (10%)" value={`-${money(totals.discount)}`} green />}
             <SummaryRow label="Envío / Delivery" value={totals.delivery === 0 ? 'Gratis' : money(totals.delivery)} green={totals.delivery === 0} />
-            <SummaryRow label="IVA (15%)" value={money(totals.iva)} />
+            <SummaryRow label={ivaLabel(totals.ivaRate)} value={money(totals.iva)} />
             <div className="my-1 border-t border-dashed border-[#2F3A2F]/15" />
             <SummaryRow label="Total" value={money(totals.total)} strong />
           </div>
@@ -1613,7 +1656,7 @@ const PaymentScreen = ({ go, product, selection, totals, billing, couponApplied,
             </div>
             {couponApplied && <SummaryRow label="Descuento (10%)" value={`-${money(totals.discount)}`} green />}
             <SummaryRow label="Envío" value={totals.delivery === 0 ? 'Gratis' : money(totals.delivery)} />
-            <SummaryRow label="IVA (15%)" value={money(totals.iva)} />
+            <SummaryRow label={ivaLabel(totals.ivaRate)} value={money(totals.iva)} />
           </div>
 
           <div className="flex items-center justify-between rounded-2xl bg-[#DCE8D2] px-5 py-4">
@@ -1655,7 +1698,7 @@ const PaymentScreen = ({ go, product, selection, totals, billing, couponApplied,
                 </div>
                 {couponApplied && <div className="flex justify-between text-[#4F6F52]"><span>Descuento</span><span>-{money(totals.discount)}</span></div>}
                 <div className="flex justify-between text-[#2F3A2F]/65"><span>Envío</span><span>{totals.delivery === 0 ? 'Gratis' : money(totals.delivery)}</span></div>
-                <div className="flex justify-between text-[#2F3A2F]/65"><span>IVA (15%)</span><span>{money(totals.iva)}</span></div>
+                <div className="flex justify-between text-[#2F3A2F]/65"><span>{ivaLabel(totals.ivaRate)}</span><span>{money(totals.iva)}</span></div>
                 <div className="flex justify-between border-t border-[#2F3A2F]/10 pt-2 text-base font-extrabold"><span>Total</span><span>{money(totals.total)}</span></div>
               </div>
 
@@ -1682,6 +1725,7 @@ const PaymentScreen = ({ go, product, selection, totals, billing, couponApplied,
 /* ------------------------------ App ------------------------------ */
 
 export default function BuyerApp() {
+  const catalogo = useCatalogoComprador();
   const [screen, setScreen] = useState<ScreenId>('welcome');
   const [form, setForm] = useState<BillingForm>({ cedula: '', nombre: '', telefono: '', direccion: '' });
   const [productId, setProductId] = useState('lechuga');
@@ -1692,17 +1736,19 @@ export default function BuyerApp() {
   const [couponApplied, setCouponApplied] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
 
-  const product = PRODUCTS.find((p) => p.id === productId) ?? PRODUCTS[0];
-  const service = SERVICES.find((s) => s.id === serviceId) ?? SERVICES[0];
+  // Si el ítem elegido no existe (o el catálogo está vacío), las pantallas de detalle usan el primero disponible.
+  const product = catalogo.products.find((p) => p.id === productId) ?? catalogo.products[0] ?? PRODUCTS[0];
+  const service = catalogo.services.find((s) => s.id === serviceId) ?? catalogo.services[0] ?? SERVICES[0];
   const option = product.options[selection.optionIdx] ?? product.options[0];
 
   const totals = useMemo(() => {
     const subtotal = option.price * selection.qty;
     const discount = couponApplied ? subtotal * 0.1 : 0;
     const delivery = subtotal >= FREE_DELIVERY_FROM ? 0 : DELIVERY_FEE;
-    const iva = (subtotal - discount) * IVA;
-    return { subtotal, discount, delivery, iva, total: subtotal - discount + delivery + iva };
-  }, [option, selection.qty, couponApplied]);
+    const ivaRate = product.ivaRate ?? IVA;
+    const iva = (subtotal - discount) * ivaRate;
+    return { subtotal, discount, delivery, iva, ivaRate, total: subtotal - discount + delivery + iva };
+  }, [option, selection.qty, couponApplied, product.ivaRate]);
 
   const billing: Billing = {
     nombre: form.nombre || 'María Fernanda Torres',
@@ -1739,7 +1785,7 @@ export default function BuyerApp() {
         {screen === 'home' && (
           <HomeScreen
             go={go} openProduct={openProduct} openService={openService} form={form} itemCount={selection.qty}
-            browse={browse} setBrowse={setBrowse}
+            browse={browse} setBrowse={setBrowse} catalogo={catalogo}
           />
         )}
         {screen === 'detail' && <DetailScreen go={go} product={product} selection={selection} setSelection={setSelection} onAdd={() => go('cart')} />}

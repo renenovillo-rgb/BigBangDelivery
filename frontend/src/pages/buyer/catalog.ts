@@ -5,7 +5,11 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
-/* Datos de ejemplo del módulo comprador (maqueta). Se reemplazan por la API cuando exista. */
+/*
+ * Tipos del catálogo del comprador y datos de ejemplo. Con el backend disponible, el catálogo se
+ * carga desde GET /catalogo/productos (ver catalogoApi.ts); estos datos solo se muestran si el
+ * servidor no responde.
+ */
 
 export interface Subcategory { id: string; label: string }
 export interface Category { id: string; label: string; icon: LucideIcon; subs: Subcategory[] }
@@ -15,6 +19,17 @@ export interface Product {
   id: string; name: string; short: string; icon: LucideIcon; own: boolean; rating: number;
   tone: string; iconColor: string; origin: string; options: ProductOption[];
   categoryId: string; subId: string; sellerId: string;
+  /** Campos de los productos reales (API). Faltan en los datos de ejemplo. */
+  real?: boolean;
+  image?: string;
+  /** Tarifa de IVA del producto (0 o 0.15). Sin valor se usa la general. */
+  ivaRate?: number;
+  /** Unidades disponibles; null = sin control de stock */
+  stock?: number | null;
+  /** Etiquetas de la ficha (caducidad, almacenamiento…) */
+  tags?: string[];
+  /** Perfil público de quien vende, armado desde la tienda */
+  seller?: Seller;
 }
 
 export type ServiceUnit = 'hora' | 'visita' | 'servicio';
@@ -22,6 +37,9 @@ export interface Service {
   id: string; title: string; provider: string; icon: LucideIcon; rating: number; jobs: number;
   zone: string; price: number; unit: ServiceUnit; description: string; tone: string; iconColor: string;
   categoryId: string; subId: string; sellerId: string;
+  real?: boolean;
+  image?: string;
+  seller?: Seller;
 }
 
 export type CoverKind = 'invernadero' | 'campo' | 'icono';

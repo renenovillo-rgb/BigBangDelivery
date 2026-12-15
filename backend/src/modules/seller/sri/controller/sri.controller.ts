@@ -11,9 +11,12 @@ import {
 import { SriService } from '../services/sri.service';
 import { EmitirFacturaPruebaDto } from '../dto/emitir-factura-prueba.dto';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../../../../common/guards/roles.guard';
+import { Roles } from '../../../../common/decorators/roles.decorator';
 
 @Controller('sri/facturas')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('vendedor')
 export class SriController {
   constructor(private readonly sriService: SriService) {}
 

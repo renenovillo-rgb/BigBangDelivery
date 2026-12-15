@@ -64,13 +64,15 @@ const validate = (f: ProductForm, asDraft: boolean): Errors => {
   if (f.tipo === 'PERECIBLE') {
     if (!f.fechaCaducidad) e.fechaCaducidad = 'Indica la fecha de caducidad.';
     else if (daysUntil(f.fechaCaducidad) < 0) e.fechaCaducidad = 'La fecha ya pasó.';
+    // El backend la exige para perecibles (máx. 300 caracteres).
+    if (!f.condicionesAlmacenamiento.trim()) e.condicionesAlmacenamiento = 'Indica cómo se debe conservar.';
   }
   if (f.tipo === 'SERVICIO' && !f.duracionServicio.trim()) e.duracionServicio = 'Indica la duración estimada.';
   return e;
 };
 
 export const SellerProductsPage = () => {
-  const { products, plan, settings, categories, saveProduct, deleteProduct, togglePublished, adjustStock, notify } = useSeller();
+  const { products, plan, settings, categories, categoriasDesdeApi, saveProduct, deleteProduct, togglePublished, adjustStock, notify } = useSeller();
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('TODOS');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('TODOS');
@@ -334,10 +336,23 @@ export const SellerProductsPage = () => {
             </div>
 
             <div className={`grid gap-4 ${physical ? 'sm:grid-cols-2' : ''}`}>
-              <Field label="Categoría">
-                <input list="seller-categories" value={form.categoriaNombre} onChange={(e) => set('categoriaNombre', e.target.value)} placeholder="Ej: Lácteos" className={inputCls} />
-                <datalist id="seller-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
-              </Field>
+              {categoriasDesdeApi ? (
+                <Field label="Categoría" hint="Las categorías las define la administración.">
+                  <select value={form.categoriaNombre === 'General' ? '' : form.categoriaNombre} onChange={(e) => set('categoriaNombre', e.target.value)} className={inputCls}>
+                    <option value="">General (sin categoría)</option>
+                    {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+                    {/* Conserva la categoría actual si el admin la desactivó, para no cambiarla sin querer */}
+                    {form.categoriaNombre && form.categoriaNombre !== 'General' && !categories.includes(form.categoriaNombre) && (
+                      <option value={form.categoriaNombre}>{form.categoriaNombre} (desactivada)</option>
+                    )}
+                  </select>
+                </Field>
+              ) : (
+                <Field label="Categoría">
+                  <input list="seller-categories" value={form.categoriaNombre} onChange={(e) => set('categoriaNombre', e.target.value)} placeholder="Ej: Lácteos" className={inputCls} />
+                  <datalist id="seller-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
+                </Field>
+              )}
               {physical && (
                 <Field label="Unidad de medida">
                   <input list="seller-units" value={form.unidadMedida} onChange={(e) => set('unidadMedida', e.target.value)} className={inputCls} />
@@ -360,8 +375,8 @@ export const SellerProductsPage = () => {
             )}
 
             {form.tipo === 'PERECIBLE' && (
-              <Field label="Condiciones de conservación" hint="Ej: refrigerado a 4 °C, lejos de la luz del sol.">
-                <input value={form.condicionesAlmacenamiento} onChange={(e) => set('condicionesAlmacenamiento', e.target.value)} className={inputCls} />
+              <Field label="Condiciones de conservación" hint="Ej: refrigerado a 4 °C, lejos de la luz del sol." error={errors.condicionesAlmacenamiento}>
+                <input value={form.condicionesAlmacenamiento} onChange={(e) => set('condicionesAlmacenamiento', e.target.value)} maxLength={300} className={inputCls} />
               </Field>
             )}
 

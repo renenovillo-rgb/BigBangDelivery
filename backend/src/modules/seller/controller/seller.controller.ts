@@ -13,6 +13,8 @@ import {
   ParseUUIDPipe,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../../../common/guards/roles.guard';
+import { Roles } from '../../../common/decorators/roles.decorator';
 import { EstadoProducto, TipoItem } from '../entities/product.entity';
 import { UpdateProductDto } from '../dto/update-product.dto';
 import { CreateStoryRequestDto } from '../dto/create-story-request.dto';
@@ -21,16 +23,29 @@ import { CreateProfileRequestDto } from '../dto/create-profile-request.dto';
 import { SellerService } from '../service/seller.service';
 import { UpdateStoryRequestDto } from '../dto/update-story-request.dto';
 import { PausarProductoDto } from '../dto/pausar-producto.dto';
+import { ConfigurarTiendaDto } from '../dto/configurar-tienda.dto';
 
 
 @Controller('vendedor')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('vendedor')
 export class SellerController {
   constructor(private readonly sellerService: SellerService) {}
 
   // Extrae el ID del usuario sin importar si jwt.strategy.ts lo guarda como 'id' o 'sub'
   private extractUserId(req: any): string {
     return req.user?.id || req.user?.sub || req.user?.userId;
+  }
+
+  // --- TIENDA (configuración inicial) ---
+  @Get('tienda')
+  getMiTienda(@Req() req: any) {
+    return this.sellerService.getMiTienda(this.extractUserId(req));
+  }
+
+  @Post('tienda')
+  configurarTienda(@Req() req: any, @Body() dto: ConfigurarTiendaDto) {
+    return this.sellerService.configurarTienda(this.extractUserId(req), dto);
   }
 
   // --- PERFIL ---

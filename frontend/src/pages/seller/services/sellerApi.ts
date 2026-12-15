@@ -6,6 +6,7 @@ import type {
   SolicitudActualizacionPerfil,
   SolicitudHistoriaProducto,
   TarifaIva,
+  Tienda,
   TipoItem,
 } from '../../../types';
 
@@ -123,9 +124,51 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+/** Categoría activa definida por el administrador (GET /catalogo/categorias). */
+export interface CategoriaApi {
+  id: string;
+  nombre: string;
+  descripcion?: string | null;
+  icono?: string | null;
+}
+
+/** Estado de la cuenta del vendedor: si ya configuró su tienda y en qué estado está. */
+export interface MiTienda {
+  configurada: boolean;
+  perfil: PerfilVendedor | null;
+  tienda: Tienda | null;
+}
+
+export interface ConfigurarTiendaPayload {
+  nombreComercial: string;
+  identificacionFiscal: string;
+  direccionNegocio: string;
+  categoriaPrincipalId: string;
+  descripcion: string;
+  telefono?: string;
+  emailContacto?: string;
+  horarioAtencion?: string;
+  obligadoContabilidad?: boolean;
+  contribuyenteRimpe?: boolean;
+}
+
 export const sellerApi = {
+  // --- TIENDA (configuración inicial) ---
+  getMiTienda: () => request<MiTienda>('/vendedor/tienda'),
+
+  configurarTienda: (dto: ConfigurarTiendaPayload) =>
+    request<MiTienda>('/vendedor/tienda', {
+      method: 'POST',
+      body: JSON.stringify(dto),
+    }),
+
+  /** Categorías activas (ruta pública del catálogo). */
+  getCategorias: () => request<CategoriaApi[]>('/catalogo/categorias'),
+
   // --- PERFIL ---
-  getPerfil: () => request<PerfilVendedor>('/vendedor/perfil'),
+  // El backend responde { perfil, solicitudes }: aquí se devuelve solo el perfil.
+  getPerfil: async () =>
+    (await request<{ perfil: PerfilVendedor }>('/vendedor/perfil')).perfil,
 
   solicitarCambioPerfil: (dto: CreateProfileChangePayload) =>
     request<SolicitudActualizacionPerfil>('/vendedor/perfil/solicitud-cambio', {

@@ -1,22 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { PerfilVendedor, Pedido, Producto, SolicitudActualizacionPerfil, SolicitudHistoriaProducto } from '../../types';
+import type { PerfilVendedor, Pedido, Producto, SolicitudActualizacionPerfil, SolicitudHistoriaProducto, Tienda } from '../../types';
 import { INITIAL_PROFILE, INITIAL_SETTINGS } from './sellerData';
 import type { ProductForm, SellerSettings } from './sellerData';
 import { SellerContext } from './sellerContext';
-import type { ChangeField, SellerContextValue } from './sellerContext';
+import type { ChangeField, EstadoCuentaVendedor, SellerContextValue } from './sellerContext';
 import { usePlatform } from '../../platform/platformContext';
 import type { ProfileRequest, PublicProfileChanges } from '../../platform/platformData';
 import { NEXT_ORDER_STEP, stamp } from '../../components/utils';
 import { sellerApi } from './services/sellerApi';
+import type { CategoriaApi, ConfigurarTiendaPayload } from './services/sellerApi';
 import { extractNestErrorMessage } from '../utils/nestError';
+import { useAuth } from '../../context/AuthContext';
+import { useLocation } from 'react-router-dom';
 
 /* El panel del vendedor muestra la tienda SEL-001 en modo demo local */
 const SELLER_ID = 'SEL-001';
 const STORE_ID = 'store-1';
-
-const hasAuthToken = () =>
-  Boolean(localStorage.getItem('tokenAcceso') ?? localStorage.getItem('access_token') ?? localStorage.getItem('token'));
 
 const slug = (s: string) =>
   s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -76,31 +76,84 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
   const [apiProfile, setApiProfile] = useState<PerfilVendedor | null>(null);
   const [apiProducts, setApiProducts] = useState<Producto[] | null>(null);
   const [apiStories, setApiStories] = useState<SolicitudHistoriaProducto[] | null>(null);
+  // 'demo' sin sesión (datos de ejemplo); con sesión: 'cargando' → 'sin-tienda' o 'lista'.
+  // El proveedor envuelve toda la app: solo usa la API con una sesión de vendedor y dentro del panel.
+  // Con otra sesión (admin, comprador) o sin sesión, el panel muestra datos de ejemplo.
+  const { token, usuario } = useAuth();
+  const tokenVendedor = usuario?.rol === 'vendedor' ? token : null;
+  const enPanel = useLocation().pathname.startsWith('/vendedor');
+  const usarApi = () => Boolean(tokenVendedor);
+  const [cuenta, setCuenta] = useState<EstadoCuentaVendedor>(() =>
+    tokenVendedor ? 'cargando' : 'demo',
+  );
+  const [miTienda, setMiTienda] = useState<Tienda | null>(null);
+  const [categoriasApi, setCategoriasApi] = useState<CategoriaApi[] | null>(null);
 
-  // Sincronización inicial con el backend NestJS si existe sesión JWT activa
-  useEffect(() => {
-    if (!hasAuthToken()) return;
-    let cancelled = false;
-
-    Promise.all([
+  const cargarDatosVendedor = useCallback(async () => {
+    const [perfilRes, productosRes, historiasRes] = await Promise.all([
       sellerApi.getPerfil(),
       sellerApi.getProductos(),
       sellerApi.getHistorias(),
-    ])
-      .then(([perfilRes, productosRes, historiasRes]) => {
+    ]);
+    return { perfilRes, productosRes, historiasRes };
+  }, []);
+
+  // notify cambia de identidad en cada render de la plataforma: se lee desde una ref para que la
+  // carga inicial corra una sola vez (si dependiera de notify, cada aviso la repetiría, y un error
+  // del servidor provocaría un bucle de peticiones).
+  const notifyRef = useRef(notify);
+  useEffect(() => {
+    notifyRef.current = notify;
+  });
+
+  // Al cerrar sesión o cambiar de cuenta se descartan los datos de la anterior (ajuste durante el
+  // render, como recomienda React, en lugar de un efecto).
+  const [tokenPrevio, setTokenPrevio] = useState(tokenVendedor);
+  if (tokenPrevio !== tokenVendedor) {
+    setTokenPrevio(tokenVendedor);
+    setCuenta(tokenVendedor ? 'cargando' : 'demo');
+    setApiProfile(null);
+    setApiProducts(null);
+    setApiStories(null);
+    setMiTienda(null);
+    setCategoriasApi(null);
+  }
+
+  // Sincronización con el backend al entrar al panel con una sesión de vendedor (y al cambiar de cuenta)
+  useEffect(() => {
+    if (!tokenVendedor || !enPanel) return;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const [mi, categorias] = await Promise.all([
+          sellerApi.getMiTienda(),
+          sellerApi.getCategorias(),
+        ]);
+        if (cancelled) return;
+        setCategoriasApi(categorias);
+        setMiTienda(mi.tienda);
+        if (!mi.configurada) {
+          setCuenta('sin-tienda');
+          return;
+        }
+        const { perfilRes, productosRes, historiasRes } = await cargarDatosVendedor();
         if (cancelled) return;
         setApiProfile(perfilRes);
         setApiProducts(productosRes.map(paraVista));
         setApiStories(historiasRes);
-      })
-      .catch((err) => {
-        if (!cancelled) notify(extractNestErrorMessage(err), 'error');
-      });
+        setCuenta('lista');
+      } catch (err) {
+        if (cancelled) return;
+        notifyRef.current(extractNestErrorMessage(err), 'error');
+        setCuenta('demo');
+      }
+    })();
 
     return () => {
       cancelled = true;
     };
-  }, [notify]);
+  }, [tokenVendedor, enPanel, cargarDatosVendedor]);
 
   // Vista del vendedor (prioriza datos reales del backend cuando están cargados)
   const vendor = platform.vendors.find((v) => v.id === SELLER_ID)!;
@@ -117,10 +170,13 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     puntoEmision: vendor.puntoEmision,
   };
   const products = apiProducts ?? platform.products.filter((p) => p.tiendaId === STORE_ID);
-  const orders = platform.orders.filter((o) => o.tiendaId === STORE_ID);
+  // Pedidos y solicitudes aún no vienen del backend: con una cuenta real no se muestran los de
+  // ejemplo, para que un vendedor nuevo no vea ventas ajenas como si fueran suyas.
+  const esDemo = cuenta === 'demo';
+  const orders = esDemo ? platform.orders.filter((o) => o.tiendaId === STORE_ID) : [];
   const stories = apiStories ?? platform.stories.filter((s) => s.vendedorId === SELLER_ID);
-  const changeRequests = platform.fiscalRequests.filter((r) => r.vendedorId === SELLER_ID);
-  const profileRequests = platform.profileRequests.filter((r) => r.vendedorId === SELLER_ID);
+  const changeRequests = esDemo ? platform.fiscalRequests.filter((r) => r.vendedorId === SELLER_ID) : [];
+  const profileRequests = esDemo ? platform.profileRequests.filter((r) => r.vendedorId === SELLER_ID) : [];
 
   const patchOrder = (id: string, patch: Partial<Pedido>) =>
     setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, ...patch, fechaActualizacion: stamp(new Date()) } : o)));
@@ -148,7 +204,31 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     changeRequests,
     profileRequests,
     publicProfile: vendor.catalogId ? platform.publicSeller(vendor.catalogId) : undefined,
-    categories: platform.categories.filter((c) => c.activa).map((c) => c.nombre),
+    categories: categoriasApi
+      ? categoriasApi.map((c) => c.nombre)
+      : platform.categories.filter((c) => c.activa).map((c) => c.nombre),
+    categoriasDesdeApi: categoriasApi !== null,
+    cuenta,
+    miTienda,
+    categoriasApi: categoriasApi ?? [],
+
+    configurarTienda: async (datos: ConfigurarTiendaPayload) => {
+      try {
+        const mi = await sellerApi.configurarTienda(datos);
+        setMiTienda(mi.tienda);
+        const { perfilRes, productosRes, historiasRes } = await cargarDatosVendedor();
+        setApiProfile(perfilRes);
+        setApiProducts(productosRes.map(paraVista));
+        setApiStories(historiasRes);
+        setCuenta('lista');
+        window.scrollTo({ top: 0 });
+        notify('¡Listo! Tu tienda fue enviada a revisión. Mientras tanto puedes preparar tus productos.');
+        return true;
+      } catch (err) {
+        notify(extractNestErrorMessage(err), 'error');
+        return false;
+      }
+    },
 
     notify,
 
@@ -191,9 +271,16 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
 
     saveProduct: async (form, editingId, asDraft) => {
       const fields = fromForm(form);
+      // Con la API, la categoría se envía por su ID real; 'cat-general' si no se eligió ninguna.
+      // Si es la categoría que el producto ya tenía (aunque el admin la haya desactivado), se conserva su ID.
+      const actual = editingId ? products.find((p) => p.id === editingId) : undefined;
+      const idCategoria = (nombre?: string) =>
+        categoriasApi?.find((c) => c.nombre === nombre)?.id
+        ?? (actual && actual.categoriaNombre === nombre ? actual.categoriaId : undefined)
+        ?? 'cat-general';
       const estado = asDraft ? 'BORRADOR' : 'PENDIENTE_REVISION';
 
-      if (hasAuthToken()) {
+      if (usarApi()) {
         try {
           if (editingId) {
             const previo = products.find((p) => p.id === editingId);
@@ -203,6 +290,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
               precio: fields.precio!,
               tarifaIva: fields.tarifaIva,
               categoriaNombre: fields.categoriaNombre,
+              categoriaId: idCategoria(fields.categoriaNombre),
               tipo: fields.tipo!,
               stock: fields.stock,
               unidadMedida: fields.unidadMedida,
@@ -237,6 +325,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
               precio: fields.precio!,
               tarifaIva: fields.tarifaIva,
               categoriaNombre: fields.categoriaNombre,
+              categoriaId: idCategoria(fields.categoriaNombre),
               tipo: fields.tipo!,
               stock: fields.stock,
               unidadMedida: fields.unidadMedida,
@@ -288,7 +377,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
 
     deleteProduct: async (id) => {
       const target = products.find((p) => p.id === id);
-      if (hasAuthToken()) {
+      if (usarApi()) {
         try {
           await sellerApi.deleteProducto(id);
           setApiProducts((prev) => (prev ?? []).filter((p) => p.id !== id));
@@ -308,7 +397,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
       if (!target) return;
       const pausing = target.estado === 'PUBLICADO' || target.estado === 'AGOTADO';
 
-      if (hasAuthToken() && apiProducts) {
+      if (usarApi() && apiProducts) {
         try {
           const updated = await sellerApi.pausarProducto(id, pausing);
           setApiProducts((prev) => (prev ?? []).map((p) => (p.id === id ? paraVista(updated) : p)));
@@ -339,7 +428,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
       if (!target || target.stock === undefined) return;
       const nextStock = Math.max(0, target.stock + delta);
 
-      if (hasAuthToken()) {
+      if (usarApi()) {
         try {
           const updated = await sellerApi.updateProducto(id, { stock: nextStock });
           setApiProducts((prev) => (prev ?? []).map((p) => (p.id === id ? updated : p)));
@@ -353,7 +442,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     },
 
     addStory: async (productId, historia, mediaUrl) => {
-      if (hasAuthToken()) {
+      if (usarApi()) {
         try {
           const created = await sellerApi.createHistoria({
             productoId: productId,
@@ -392,7 +481,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
         return false;
       }
 
-      if (hasAuthToken()) {
+      if (usarApi()) {
         try {
           const updated = await sellerApi.updateHistoria(storyId, {
             historiaPropuesta: historia,
@@ -424,7 +513,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     },
 
     addChangeRequest: async (campo: ChangeField, nuevoValor, justificacion) => {
-      if (hasAuthToken()) {
+      if (usarApi()) {
         try {
           const created = await sellerApi.solicitarCambioPerfil({
             campoAModificar: campo,
