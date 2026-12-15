@@ -64,6 +64,8 @@ const validate = (f: ProductForm, asDraft: boolean): Errors => {
   if (f.tipo === 'PERECIBLE') {
     if (!f.fechaCaducidad) e.fechaCaducidad = 'Indica la fecha de caducidad.';
     else if (daysUntil(f.fechaCaducidad) < 0) e.fechaCaducidad = 'La fecha ya pasó.';
+    // El backend la exige para perecibles (máx. 300 caracteres).
+    if (!f.condicionesAlmacenamiento.trim()) e.condicionesAlmacenamiento = 'Indica cómo se debe conservar.';
   }
   if (f.tipo === 'SERVICIO' && !f.duracionServicio.trim()) e.duracionServicio = 'Indica la duración estimada.';
   return e;
@@ -373,8 +375,8 @@ export const SellerProductsPage = () => {
             )}
 
             {form.tipo === 'PERECIBLE' && (
-              <Field label="Condiciones de conservación" hint="Ej: refrigerado a 4 °C, lejos de la luz del sol.">
-                <input value={form.condicionesAlmacenamiento} onChange={(e) => set('condicionesAlmacenamiento', e.target.value)} className={inputCls} />
+              <Field label="Condiciones de conservación" hint="Ej: refrigerado a 4 °C, lejos de la luz del sol." error={errors.condicionesAlmacenamiento}>
+                <input value={form.condicionesAlmacenamiento} onChange={(e) => set('condicionesAlmacenamiento', e.target.value)} maxLength={300} className={inputCls} />
               </Field>
             )}
 
