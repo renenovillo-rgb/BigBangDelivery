@@ -52,9 +52,14 @@ export interface Seller {
   photo?: string;
 }
 
-export type OrderStatus = 'Preparando' | 'En camino' | 'Entregado' | 'Cancelado';
+export type OrderStatus = 'Recibido' | 'Preparando' | 'Listo' | 'En camino' | 'Entregado' | 'Cancelado';
 export interface Order {
   id: string; date: string; kind: 'Producto' | 'Servicio'; summary: string; total: number; status: OrderStatus;
+  /** Pedidos reales (API): id interno, tienda, si aún se puede cancelar y motivo de cancelación */
+  apiId?: string;
+  store?: string;
+  cancelable?: boolean;
+  cancelReason?: string;
 }
 
 /* ------------------------------ Categorías ------------------------------ */

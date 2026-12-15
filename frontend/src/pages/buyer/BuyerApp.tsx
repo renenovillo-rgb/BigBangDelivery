@@ -11,10 +11,16 @@ import type { LucideIcon } from 'lucide-react';
 import logoHorizonte from './assets/logoHorizonte.jpg';
 import { ViewSwitcher } from '../../components/ViewSwitcher';
 import { usePublicSeller } from '../../platform/platformContext';
-import { MOCK_ORDERS, PRODUCTS, SERVICES } from './catalog';
+import { useNavigate } from 'react-router-dom';
+import { PRODUCTS, SERVICES } from './catalog';
 import type { Category, Order, OrderStatus, Product, Seller, Service } from './catalog';
 import { useCatalogoComprador } from './catalogoAdapter';
 import type { CatalogoComprador } from './catalogoAdapter';
+import { useAuth } from '../../context/AuthContext';
+import type { UsuarioSesion } from '../../services/auth.service';
+import { pedidosApi } from './services/pedidosApi';
+import type { MedioPagoApi, PedidoApi } from './services/pedidosApi';
+import type { EstadoPedido } from '../../types';
 
 /* ------------------------------------------------------------------ */
 /*  Paleta: crema #F7F3E8 · verde musgo #4F6F52 · salvia #86A789        */
@@ -641,20 +647,96 @@ const ServiceRequestModal = ({ service, onClose }: { service: Service; onClose: 
 };
 
 const STATUS_STYLES: Record<OrderStatus, string> = {
+  Recibido: 'bg-[#EDE7DA] text-[#5C5340]',
   Preparando: 'bg-[#F8EBC2] text-[#8A6D12]',
+  Listo: 'bg-[#DCE8F2] text-[#3A6490]',
   'En camino': 'bg-[#DCE8F2] text-[#3A6490]',
   Entregado: 'bg-[#DCE8D2] text-[#3E5C41]',
   Cancelado: 'bg-[#F2D9D0] text-[#9A3F2A]',
 };
 
+const ESTADO_A_STATUS: Record<EstadoPedido, OrderStatus> = {
+  PENDIENTE: 'Recibido',
+  CONFIRMADO: 'Preparando',
+  EN_PREPARACION: 'Preparando',
+  LISTO: 'Listo',
+  COMPLETADO: 'Entregado',
+  CANCELADO: 'Cancelado',
+};
+
+const pedidoAOrden = (p: PedidoApi): Order => ({
+  id: p.numeroPedido,
+  apiId: p.id,
+  date: new Date(p.fechaCreacion).toLocaleDateString('es-EC', { day: '2-digit', month: 'short', year: 'numeric' }),
+  kind: 'Producto',
+  summary: p.items.map((i) => `${i.cantidad} × ${i.nombreProducto}`).join(', '),
+  total: p.total,
+  status: ESTADO_A_STATUS[p.estadoPedido],
+  store: p.tienda?.nombreComercial,
+  cancelable: p.estadoPedido === 'PENDIENTE',
+  cancelReason: p.motivoCancelacion
+    ? `${p.canceladoPor === 'comprador' ? 'Lo cancelaste' : 'La tienda lo canceló'}: ${p.motivoCancelacion}`
+    : p.estadoPedido === 'CANCELADO' && p.canceladoPor === 'comprador' ? 'Lo cancelaste.' : undefined,
+});
+
+/** Sesión de comprador (token y datos), o null si no hay o es de otro rol. */
+const useSesionComprador = () => {
+  const { token, usuario } = useAuth();
+  return token && usuario?.rol === 'comprador' ? { token, usuario } : null;
+};
+
 const OrdersView = () => {
+  const sesion = useSesionComprador();
+  const token = sesion?.token;
+  const navigate = useNavigate();
   const [filter, setFilter] = useState<'Todos' | Order['kind']>('Todos');
-  const list = MOCK_ORDERS.filter((o) => filter === 'Todos' || o.kind === filter);
+  const [orders, setOrders] = useState<Order[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelado = false;
+    pedidosApi.listar(token)
+      .then((lista) => { if (!cancelado) setOrders(lista.map(pedidoAOrden)); })
+      .catch((e: unknown) => { if (!cancelado) setError(e instanceof Error ? e.message : 'No se pudieron cargar tus pedidos.'); });
+    return () => { cancelado = true; };
+  }, [token]);
+
+  const cancelar = async (o: Order) => {
+    if (!token || !o.apiId) return;
+    setCancelling(true);
+    try {
+      const actualizado = await pedidosApi.cancelar(token, o.apiId);
+      setOrders((prev) => prev?.map((x) => (x.apiId === o.apiId ? pedidoAOrden(actualizado) : x)) ?? null);
+      setConfirmCancel(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo cancelar el pedido.');
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  if (!sesion) {
+    return (
+      <section>
+        <h1 className="text-2xl font-extrabold text-[#2F3A2F] sm:text-3xl">Pedidos realizados</h1>
+        <div className="mt-5 rounded-3xl bg-white p-8 text-center text-sm text-[#2F3A2F]/65">
+          <p>Inicia sesión con tu cuenta de comprador para ver tus pedidos.</p>
+          <button onClick={() => navigate('/login')} className="mt-4 rounded-xl bg-[#4F6F52] px-5 py-2.5 font-semibold text-[#F7F3E8]">Iniciar sesión</button>
+        </div>
+      </section>
+    );
+  }
+
+  const list = (orders ?? []).filter((o) => filter === 'Todos' || o.kind === filter);
 
   return (
     <section>
       <h1 className="text-2xl font-extrabold text-[#2F3A2F] sm:text-3xl">Pedidos realizados</h1>
       <p className="mt-1 text-sm text-[#2F3A2F]/55">Tus compras de productos y solicitudes de servicios.</p>
+      {error && <p role="alert" className="mt-3 rounded-2xl bg-[#F2D9D0] px-4 py-3 text-sm text-[#9A3F2A]">{error}</p>}
 
       <div className="mt-4 flex gap-2">
         {(['Todos', 'Producto', 'Servicio'] as const).map((f) => (
@@ -678,9 +760,25 @@ const OrdersView = () => {
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="font-mono text-sm font-bold text-[#4F6F52]">#{o.id}</span>
-                <span className="text-xs text-[#2F3A2F]/50">{o.date} · {o.kind}</span>
+                <span className="text-xs text-[#2F3A2F]/50">{o.date} · {o.store ?? o.kind}</span>
               </div>
               <p className="mt-1 text-sm text-[#2F3A2F]/80">{o.summary}</p>
+              {o.cancelReason && <p className="mt-1 text-xs text-[#9A3F2A]">{o.cancelReason}</p>}
+              {o.cancelable && (
+                confirmCancel === o.apiId ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-[#2F3A2F]/70">¿Cancelar este pedido?</span>
+                    <button disabled={cancelling} onClick={() => cancelar(o)} className="rounded-lg bg-[#F2D9D0] px-3 py-1.5 font-semibold text-[#9A3F2A] disabled:opacity-50">
+                      {cancelling ? 'Cancelando…' : 'Sí, cancelar'}
+                    </button>
+                    <button onClick={() => setConfirmCancel(null)} className="rounded-lg px-3 py-1.5 font-semibold text-[#4F6F52]">No</button>
+                  </div>
+                ) : (
+                  <button onClick={() => setConfirmCancel(o.apiId ?? null)} className="mt-2 text-xs font-semibold text-[#9A3F2A] underline-offset-2 hover:underline">
+                    Cancelar pedido
+                  </button>
+                )
+              )}
             </div>
             <div className="flex items-center justify-between gap-4 sm:flex-col sm:items-end sm:gap-1.5">
               <span className="text-lg font-extrabold text-[#2F3A2F]">{money(o.total)}</span>
@@ -688,7 +786,9 @@ const OrdersView = () => {
             </div>
           </article>
         )) : (
-          <div className="rounded-3xl bg-white p-8 text-center text-sm text-[#2F3A2F]/55">Aún no tienes pedidos en esta categoría.</div>
+          <div className="rounded-3xl bg-white p-8 text-center text-sm text-[#2F3A2F]/55">
+            {orders === null && !error ? 'Cargando tus pedidos…' : 'Aún no tienes pedidos en esta categoría.'}
+          </div>
         )}
       </div>
     </section>
@@ -1530,11 +1630,19 @@ const PAY_METHODS = [
   { id: 'cash', label: 'Efectivo contra entrega', sub: 'Paga al recibir tu pedido', icon: Banknote },
 ];
 
-const PaymentScreen = ({ go, product, selection, totals, billing, couponApplied, confirmed, setConfirmed }: {
-  go: Go; product: Product; selection: Selection; totals: Totals; billing: Billing;
+const PaymentScreen = ({ go, product, selection, totals, billing, form, couponApplied, confirmed, setConfirmed, onLoginRequired, onOrdered }: {
+  go: Go; product: Product; selection: Selection; totals: Totals; billing: Billing; form: BillingForm;
   couponApplied: boolean; confirmed: boolean; setConfirmed: Setter<boolean>;
+  /** Guarda el carrito y lleva al login; al volver se retoma el pago. */
+  onLoginRequired: () => void;
+  onOrdered: () => void;
 }) => {
-  const [method, setMethod] = useState('card');
+  // Productos reales: el pedido se crea en el backend. Sin pasarela de pagos, la tarjeta no está disponible.
+  const real = Boolean(product.real);
+  const sesion = useSesionComprador();
+  const [method, setMethod] = useState('cash');
+  const [error, setError] = useState<string | null>(null);
+  const [creado, setCreado] = useState<PedidoApi | null>(null);
   const [card, setCard] = useState({ number: '', name: '', exp: '', cvv: '' });
   const [processing, setProcessing] = useState(false);
   const [orderNo] = useState(() => `BB-${Math.floor(100000 + Math.random() * 900000)}`);
@@ -1546,13 +1654,52 @@ const PaymentScreen = ({ go, product, selection, totals, billing, couponApplied,
     return d.length > 2 ? `${d.slice(0, 2)}/${d.slice(2)}` : d;
   };
 
-  const pay = () => {
+  const pay = async () => {
+    setError(null);
+    if (!real) {
+      setProcessing(true);
+      setTimeout(() => {
+        setProcessing(false);
+        setConfirmed(true);
+      }, 1200);
+      return;
+    }
+    if (!sesion) {
+      onLoginRequired();
+      return;
+    }
+    if (!form.cedula || !form.nombre.trim() || !form.telefono.trim() || !form.direccion.trim()) {
+      setError('Completa tus datos de facturación y entrega antes de confirmar.');
+      return;
+    }
     setProcessing(true);
-    setTimeout(() => {
-      setProcessing(false);
+    try {
+      const { pedidos } = await pedidosApi.crear(sesion.token, {
+        items: [{ productoId: product.id, cantidad: selection.qty }],
+        facturacion: {
+          identificacion: form.cedula,
+          nombre: form.nombre.trim(),
+          telefono: form.telefono.replace(/[\s-]/g, ''),
+          direccion: form.direccion.trim(),
+        },
+        medioPago: (method === 'transfer' ? 'transferencia' : 'efectivo') as MedioPagoApi,
+        ...(couponApplied ? { cupon: 'HORIZONTE10' } : {}),
+        ...(selection.notes.trim() ? { notas: selection.notes.trim() } : {}),
+      });
+      setCreado(pedidos[0]);
       setConfirmed(true);
-    }, 1200);
+      onOrdered();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo crear tu pedido. Inténtalo de nuevo.');
+    } finally {
+      setProcessing(false);
+    }
   };
+
+  // En el recibo se muestran los montos que calculó el servidor.
+  const shown: Totals = creado
+    ? { subtotal: creado.subtotal, discount: creado.descuento, delivery: creado.costoEnvio, iva: creado.montoIva, ivaRate: totals.ivaRate, total: creado.total }
+    : totals;
 
   const methodLabel = PAY_METHODS.find((m) => m.id === method)?.label ?? '';
 
@@ -1566,18 +1713,21 @@ const PaymentScreen = ({ go, product, selection, totals, billing, couponApplied,
             {PAY_METHODS.map((m) => {
               const Icon = m.icon;
               const active = method === m.id;
+              const unavailable = real && m.id === 'card';
+              const sub = unavailable ? 'Próximamente' : real && m.id === 'transfer' ? 'La tienda te envía sus datos bancarios' : m.sub;
               return (
                 <button
                   key={m.id}
                   onClick={() => setMethod(m.id)}
-                  className={`flex items-center gap-3.5 rounded-2xl bg-white p-4 text-left transition md:flex-col md:items-start lg:flex-row lg:items-center xl:flex-col xl:items-start ${active ? 'ring-2 ring-[#4F6F52]' : 'ring-1 ring-black/10 hover:ring-[#4F6F52]/40'}`}
+                  disabled={unavailable}
+                  className={`flex items-center gap-3.5 rounded-2xl bg-white p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-50 md:flex-col md:items-start lg:flex-row lg:items-center xl:flex-col xl:items-start ${active ? 'ring-2 ring-[#4F6F52]' : 'ring-1 ring-black/10 hover:ring-[#4F6F52]/40'}`}
                 >
                   <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${active ? 'bg-[#4F6F52] text-[#F7F3E8]' : 'bg-[#DCE8D2] text-[#4F6F52]'}`}>
                     <Icon className="h-5 w-5" />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-bold text-[#2F3A2F]">{m.label}</span>
-                    <span className="block text-xs text-[#2F3A2F]/55">{m.sub}</span>
+                    <span className="block text-xs text-[#2F3A2F]/55">{sub}</span>
                   </span>
                   <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 ${active ? 'border-[#4F6F52]' : 'border-[#2F3A2F]/20'}`}>
                     {active && <span className="h-2.5 w-2.5 rounded-full bg-[#4F6F52]" />}
@@ -1627,7 +1777,14 @@ const PaymentScreen = ({ go, product, selection, totals, billing, couponApplied,
             </div>
           )}
 
-          {method === 'transfer' && (
+          {method === 'transfer' && real && (
+            <div className="mt-6 flex gap-3 rounded-3xl bg-white p-5 text-sm text-[#2F3A2F]/80 ring-1 ring-black/5">
+              <Landmark className="h-6 w-6 shrink-0 text-[#4F6F52]" />
+              <p>Cuando la tienda confirme tu pedido, te enviará sus datos bancarios por teléfono o correo para que transfieras <b>{money(totals.total)}</b>.</p>
+            </div>
+          )}
+
+          {method === 'transfer' && !real && (
             <div className="mt-6 space-y-2 rounded-3xl bg-white p-5 text-sm text-[#2F3A2F]/80 ring-1 ring-black/5">
               <p className="font-bold text-[#2F3A2F]">Datos para transferir</p>
               <p>Banco: <b>Banco Pichincha</b></p>
@@ -1664,8 +1821,16 @@ const PaymentScreen = ({ go, product, selection, totals, billing, couponApplied,
             <span className="text-xl font-extrabold text-[#2F3A2F]">{money(totals.total)}</span>
           </div>
 
+          {error && <p role="alert" className="rounded-2xl bg-[#F2D9D0] px-4 py-3 text-sm text-[#9A3F2A]">{error}</p>}
+          {real && !sesion && (
+            <p className="text-center text-xs text-[#2F3A2F]/60">Para confirmar tu pedido necesitas iniciar sesión. Tu carrito se guarda mientras tanto.</p>
+          )}
+
           <PrimaryButton onClick={pay} disabled={processing}>
-            {processing ? (<><Loader2 className="h-5 w-5 animate-spin" /> Procesando…</>) : (<><ShieldCheck className="h-5 w-5" /> Pagar {money(totals.total)}</>)}
+            {processing ? (<><Loader2 className="h-5 w-5 animate-spin" /> Procesando…</>)
+              : real && !sesion ? (<><UserRound className="h-5 w-5" /> Iniciar sesión para confirmar</>)
+              : real ? (<><ShieldCheck className="h-5 w-5" /> Confirmar pedido · {money(totals.total)}</>)
+              : (<><ShieldCheck className="h-5 w-5" /> Pagar {money(totals.total)}</>)}
           </PrimaryButton>
         </aside>
       </Container>
@@ -1679,27 +1844,31 @@ const PaymentScreen = ({ go, product, selection, totals, billing, couponApplied,
                 <CheckCircle2 className="h-9 w-9 text-[#F7F3E8]" />
               </div>
               <span className="mt-3 rounded-full bg-[#DCE8D2] px-3 py-1 text-xs font-bold uppercase tracking-wide text-[#3E5C41]">
-                Pedido Confirmado
+                {creado ? 'Pedido enviado' : 'Pedido Confirmado'}
               </span>
               <h2 className="mt-3 text-2xl font-extrabold text-[#2F3A2F]">¡Gracias por tu compra!</h2>
-              <p className="mt-1 text-sm text-[#2F3A2F]/60">Estamos cosechando y preparando tu pedido.</p>
+              <p className="mt-1 text-sm text-[#2F3A2F]/60">
+                {creado
+                  ? `${creado.tienda?.nombreComercial ?? 'La tienda'} confirmará tu pedido pronto. Puedes seguirlo en "Pedidos realizados".`
+                  : 'Estamos cosechando y preparando tu pedido.'}
+              </p>
             </div>
 
             <div className="mt-5 rounded-3xl bg-white p-5 ring-1 ring-black/5">
               <div className="flex items-center justify-between border-b border-dashed border-[#2F3A2F]/15 pb-3">
                 <div className="flex items-center gap-2 text-sm font-bold text-[#2F3A2F]"><Receipt className="h-4 w-4 text-[#4F6F52]" /> Recibo digital</div>
-                <span className="font-mono text-sm font-bold text-[#4F6F52]">#{orderNo}</span>
+                <span className="font-mono text-sm font-bold text-[#4F6F52]">#{creado?.numeroPedido ?? orderNo}</span>
               </div>
 
               <div className="space-y-1.5 py-3 text-sm">
                 <div className="flex justify-between gap-3">
                   <span className="text-[#2F3A2F]">{selection.qty} × {product.short} <span className="text-[#2F3A2F]/55">({option.label})</span></span>
-                  <span className="font-semibold">{money(totals.subtotal)}</span>
+                  <span className="font-semibold">{money(shown.subtotal)}</span>
                 </div>
-                {couponApplied && <div className="flex justify-between text-[#4F6F52]"><span>Descuento</span><span>-{money(totals.discount)}</span></div>}
-                <div className="flex justify-between text-[#2F3A2F]/65"><span>Envío</span><span>{totals.delivery === 0 ? 'Gratis' : money(totals.delivery)}</span></div>
-                <div className="flex justify-between text-[#2F3A2F]/65"><span>{ivaLabel(totals.ivaRate)}</span><span>{money(totals.iva)}</span></div>
-                <div className="flex justify-between border-t border-[#2F3A2F]/10 pt-2 text-base font-extrabold"><span>Total</span><span>{money(totals.total)}</span></div>
+                {shown.discount > 0 && <div className="flex justify-between text-[#4F6F52]"><span>Descuento</span><span>-{money(shown.discount)}</span></div>}
+                <div className="flex justify-between text-[#2F3A2F]/65"><span>Envío</span><span>{shown.delivery === 0 ? 'Gratis' : money(shown.delivery)}</span></div>
+                <div className="flex justify-between text-[#2F3A2F]/65"><span>{ivaLabel(shown.ivaRate)}</span><span>{money(shown.iva)}</span></div>
+                <div className="flex justify-between border-t border-[#2F3A2F]/10 pt-2 text-base font-extrabold"><span>Total</span><span>{money(shown.total)}</span></div>
               </div>
 
               <div className="space-y-1.5 border-t border-dashed border-[#2F3A2F]/15 pt-3 text-[13px] text-[#2F3A2F]/75">
@@ -1724,17 +1893,52 @@ const PaymentScreen = ({ go, product, selection, totals, billing, couponApplied,
 
 /* ------------------------------ App ------------------------------ */
 
+/* Carrito guardado mientras el comprador inicia sesión para confirmar (sessionStorage). */
+const CHECKOUT_KEY = 'bigban.checkoutPendiente';
+interface CheckoutPendiente { productId: string; selection: Selection; couponApplied: boolean; form: BillingForm }
+
+const leerCheckout = (): CheckoutPendiente | null => {
+  try {
+    const raw = sessionStorage.getItem(CHECKOUT_KEY);
+    return raw ? (JSON.parse(raw) as CheckoutPendiente) : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Datos de facturación iniciales tomados de la cuenta del comprador. */
+const formDesdeUsuario = (u: UsuarioSesion | null | undefined): BillingForm => ({
+  cedula: u?.numeroCedula ?? '',
+  nombre: [u?.nombres, u?.apellidos].filter(Boolean).join(' '),
+  telefono: u?.telefono ?? '',
+  direccion: u?.direccionPrincipal ?? '',
+});
+
 export default function BuyerApp() {
   const catalogo = useCatalogoComprador();
-  const [screen, setScreen] = useState<ScreenId>('welcome');
-  const [form, setForm] = useState<BillingForm>({ cedula: '', nombre: '', telefono: '', direccion: '' });
-  const [productId, setProductId] = useState('lechuga');
+  const navigate = useNavigate();
+  const sesion = useSesionComprador();
+  // Si volvió del login con un carrito pendiente, se retoma en la pantalla de pago.
+  const [pendiente] = useState(() => (sesion ? leerCheckout() : null));
+  const [screen, setScreen] = useState<ScreenId>(pendiente ? 'payment' : 'welcome');
+  const [form, setForm] = useState<BillingForm>(() => pendiente?.form ?? formDesdeUsuario(sesion?.usuario));
+  const [productId, setProductId] = useState(pendiente?.productId ?? 'lechuga');
   const [serviceId, setServiceId] = useState(SERVICES[0].id);
   const [browse, setBrowse] = useState<Browse>({ section: 'productos', catId: '', subId: '' });
-  const [selection, setSelection] = useState<Selection>({ qty: 2, optionIdx: 1, notes: '' });
-  const [coupon, setCoupon] = useState('');
-  const [couponApplied, setCouponApplied] = useState(false);
+  const [selection, setSelection] = useState<Selection>(pendiente?.selection ?? { qty: 2, optionIdx: 1, notes: '' });
+  const [coupon, setCoupon] = useState(pendiente?.couponApplied ? 'HORIZONTE10' : '');
+  const [couponApplied, setCouponApplied] = useState(pendiente?.couponApplied ?? false);
   const [confirmed, setConfirmed] = useState(false);
+
+  useEffect(() => {
+    if (pendiente) sessionStorage.removeItem(CHECKOUT_KEY);
+  }, [pendiente]);
+
+  const irAlLogin = () => {
+    const guardado: CheckoutPendiente = { productId, selection, couponApplied, form };
+    sessionStorage.setItem(CHECKOUT_KEY, JSON.stringify(guardado));
+    navigate('/login');
+  };
 
   // Si el ítem elegido no existe (o el catálogo está vacío), las pantallas de detalle usan el primero disponible.
   const product = catalogo.products.find((p) => p.id === productId) ?? catalogo.products[0] ?? PRODUCTS[0];
@@ -1798,8 +2002,9 @@ export default function BuyerApp() {
         )}
         {screen === 'payment' && (
           <PaymentScreen
-            go={go} product={product} selection={selection} totals={totals} billing={billing}
+            go={go} product={product} selection={selection} totals={totals} billing={billing} form={form}
             couponApplied={couponApplied} confirmed={confirmed} setConfirmed={setConfirmed}
+            onLoginRequired={irAlLogin} onOrdered={() => sessionStorage.removeItem(CHECKOUT_KEY)}
           />
         )}
       </div>

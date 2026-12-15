@@ -4,7 +4,7 @@ Guía de cómo está organizada la base de datos, qué guarda cada tabla, qué p
 
 - **Motor:** PostgreSQL 16, con TypeORM desde el backend NestJS.
 - **Fuente de verdad del esquema:** las migraciones en `backend/src/database/migrations`. Las entidades (`*.entity.ts`) describen el mismo esquema en código.
-- **Última revisión:** 15 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin` y `ModeracionProductos`.
+- **Última revisión:** 15 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin`, `ModeracionProductos` y `PedidosComprador`.
 
 > **Regla del equipo:** cada pull request que agregue una migración debe actualizar también este documento (tabla, diagrama y, si aplica, la sección de problemas conocidos).
 
@@ -79,7 +79,7 @@ erDiagram
     planes_suscripcion |o..o{ suscripciones_vendedores : "plan_id (sin FK)"
 
     pedidos ||--o{ detalle_pedidos : "contiene"
-    productos |o..o{ detalle_pedidos : "productoId (sin FK)"
+    productos |o--o{ detalle_pedidos : "productoId (SET NULL)"
     pedidos |o..o| facturas_sri : "pedido_id (sin FK)"
 
     productos |o..o{ historias_productos : "producto_id (sin FK)"
@@ -103,13 +103,13 @@ tiendas.vendedor_id → usuarios.id
 | `perfiles_vendedor` | `PerfilVendedorEntity` (`modules/seller/entities`) | Vendedor al configurar su tienda (`POST /vendedor/tienda`), seed | Módulo vendedor, SRI |
 | `tiendas` | `Tienda` (`entities/tienda.entity.ts`) | Vendedor al configurar su tienda, seed; admin cambia estado | Panel admin, vendedor (bloqueo por suspensión), catálogo público (datos públicos de la tienda) |
 | `categorias` | `Categoria` (`entities/categoria.entity.ts`) | Panel admin, seed | Panel admin, vendedor, catálogo público (`GET /catalogo/categorias`) |
-| `productos` | `ProductoEntity` (`modules/seller/entities/product.entity.ts`) | Vendedor (`/vendedor/productos`, pausa), admin (moderación, devolver stock al cancelar), seed | Vendedor, admin (moderación y conteos), catálogo |
+| `productos` | `ProductoEntity` (`modules/seller/entities/product.entity.ts`) | Vendedor (`/vendedor/productos`, pausa), admin (moderación), pedidos (descuentan stock al crearse y lo devuelven al cancelarse), seed | Vendedor, admin (moderación y conteos), catálogo |
 | `producto_detalles` | `ProductoDetalle` | Nadie | Nadie |
 | `solicitudes_historia_producto` | `SolicitudHistoriaEntity` (`modules/seller/entities`) | Vendedor (`/vendedor/historias`) | Vendedor |
 | `historias_productos` | `HistoriaProducto` (`entities/historia-producto.entity.ts`) | Nadie (solo el admin cambia su estado) | Panel admin (moderación) |
 | `solicitudes_actualizacion_perfil` | `SolicitudPerfilEntity` (`modules/seller/entities`) | Vendedor (`POST /vendedor/perfil/solicitud-cambio`) | Vendedor |
-| `pedidos` | `Pedido` (`entities/pedido.entity.ts`) | Nadie (solo el admin cancela) | Panel admin |
-| `detalle_pedidos` | `DetallePedido` (`entities/detalle-pedido.entity.ts`) | Nadie | Admin, al cancelar (para devolver stock) |
+| `pedidos` | `Pedido` (`entities/pedido.entity.ts`) | Comprador (`POST /comprador/pedidos`, cancelar), vendedor (`/vendedor/pedidos`: avanzar estado, cancelar), admin (cancelar) | Comprador (sus pedidos), vendedor (los de su tienda), panel admin |
+| `detalle_pedidos` | `DetallePedido` (`entities/detalle-pedido.entity.ts`) | Comprador, al crear el pedido | Comprador, vendedor, admin; al cancelar, para devolver stock |
 | `planes_suscripcion` | `PlanSuscripcion` | Seed | Nadie desde la API |
 | `suscripciones_vendedores` | `SuscripcionVendedor` | Nadie | Panel admin |
 | `facturas_sri` | `FacturaSriEntity` (`modules/seller/sri/entities`) | SRI (`POST /sri/facturas/emitir-prueba`) | SRI (`GET /sri/facturas`) |
@@ -233,32 +233,43 @@ Las historias que envía el vendedor **no le llegan al administrador** para mode
 ### 4.5 Pedidos
 
 #### `pedidos`
-Una compra de un comprador **a una sola tienda**. Un carrito con productos de varias tiendas tendrá que generar un pedido por tienda.
+Una compra de un comprador **a una sola tienda**. Si el carrito trae productos de varias tiendas, `POST /comprador/pedidos` crea un pedido por tienda en la misma transacción.
 
 | Columna | Notas |
 |---|---|
-| `numero_pedido` | Único, legible para el usuario. Todavía no hay un generador. |
-| `tienda_id` | FK a `tiendas`. Borrar la tienda borra sus pedidos. |
-| `comprador_id` | FK a `usuarios`. Borrar el usuario borra sus pedidos (problema P6). |
-| `nombre_cliente`, `identificacion_cliente`, `email_cliente`, `telefono_cliente`, `direccion_entrega` | Copia de los datos de facturación y entrega en el momento de la compra. El panel admin no los muestra (datos personales). |
-| `subtotal`, `monto_iva`, `costo_envio`, `descuento`, `total` | numeric(10,2). |
-| `medio_pago` | Texto libre. |
+| `numero_pedido` | Único, legible para el usuario: `PED-` + la secuencia `pedidos_numero_seq` con 6 dígitos (`PED-000042`). |
+| `tienda_id` | FK a `tiendas` con `RESTRICT`: no se puede borrar una tienda con pedidos. |
+| `comprador_id` | FK a `usuarios` con `RESTRICT`: no se puede borrar un usuario con pedidos. |
+| `nombre_cliente`, `identificacion_cliente`, `email_cliente`, `telefono_cliente`, `direccion_entrega` | Copia de los datos de facturación y entrega en el momento de la compra. El email sale de la cuenta, no del formulario. El panel admin no los muestra (datos personales). |
+| `subtotal`, `monto_iva`, `costo_envio`, `descuento`, `total` | numeric(10,2), calculados en el backend (sección 6.2). El frontend nunca envía montos. |
+| `medio_pago` | `efectivo` o `transferencia`. Tarjeta no se acepta hasta tener pasarela. |
+| `notas` | Indicaciones del comprador para la entrega. Opcional. |
 | `estadoPedido` | enum, ver [flujo del pedido](#pedido). La columna está en camelCase. |
-| `estadoPago` | enum `pendiente`, `pagado`, `rechazado`, `reembolsado`. |
-
-**Hoy ningún endpoint crea pedidos.** El panel admin solo los lista y los cancela.
+| `estadoPago` | enum `pendiente`, `pagado`, `rechazado`, `reembolsado`. Pasa a `pagado` cuando el vendedor marca el pedido como `COMPLETADO` (cobro contra entrega o transferencia verificada por la tienda). |
+| `motivo_cancelacion`, `cancelado_por` | Se llenan al cancelar. `cancelado_por`: `comprador`, `vendedor` o `admin`. |
 
 #### `detalle_pedidos`
-Las líneas de un pedido.
+Las líneas de un pedido. Se borran junto con su pedido (`CASCADE`).
 
 | Columna | Notas |
 |---|---|
-| `pedidoId` | FK a `pedidos` **sin** borrado en cascada: no se puede borrar un pedido que tenga líneas. |
-| `productoId` | varchar, **sin FK** a `productos`. |
-| `nombreProducto`, `precioUnitario` | Copia del producto al momento de la compra, para que el pedido no cambie si después cambia el producto. |
-| `precioUnitario`, `subtotal` | `numeric` **sin escala fija**. |
+| `pedidoId` | FK a `pedidos` con `CASCADE`. |
+| `productoId` | uuid, FK a `productos` con `SET NULL`: la línea sobrevive aunque el producto desaparezca. |
+| `nombreProducto`, `unidad_medida`, `precioUnitario`, `tarifa_iva` | Copia del producto al momento de la compra, para que el pedido no cambie si después cambia el producto. `precioUnitario` es **sin IVA**. |
+| `subtotal`, `descuento`, `valor_iva` | numeric(10,2). `subtotal` = `precioUnitario × cantidad`, antes del descuento. El IVA se calcula sobre `subtotal − descuento`. |
 
-Falta guardar la tarifa de IVA de cada línea (problema P9).
+Con `tarifa_iva` y `valor_iva` por línea se puede armar la factura del SRI de un pedido antiguo sin depender del producto actual.
+
+#### Endpoints
+
+| Endpoint | Rol | Qué hace |
+|---|---|---|
+| `POST /comprador/pedidos` | comprador | Crea los pedidos del carrito (`items`, `facturacion`, `medioPago`, `cupon`, `notas`). Valida que cada producto siga visible en el catálogo y tenga stock, y descuenta el stock. |
+| `GET /comprador/pedidos`, `GET /comprador/pedidos/:id` | comprador | Solo sus pedidos. |
+| `PATCH /comprador/pedidos/:id/cancelar` | comprador | Solo si sigue `PENDIENTE`. Devuelve el stock. |
+| `GET /vendedor/pedidos?estado=` | vendedor | Pedidos de su tienda. |
+| `PATCH /vendedor/pedidos/:id/estado` | vendedor | Avanza **un** paso (`{ estado }` debe ser el siguiente; si no, 409). |
+| `PATCH /vendedor/pedidos/:id/cancelar` | vendedor | Desde `PENDIENTE` hasta `LISTO`, con `motivo` obligatorio. Devuelve el stock. |
 
 ### 4.6 Facturación electrónica (SRI)
 
@@ -336,18 +347,20 @@ Endpoints: el vendedor usa `POST`, `PUT` y `DELETE /vendedor/productos` y `PATCH
 
 ```mermaid
 stateDiagram-v2
-    [*] --> PENDIENTE: falta (nadie crea pedidos)
-    PENDIENTE --> CONFIRMADO: falta
-    CONFIRMADO --> EN_PREPARACION: falta
-    EN_PREPARACION --> LISTO: falta
-    LISTO --> COMPLETADO: falta
-    PENDIENTE --> CANCELADO: admin
-    CONFIRMADO --> CANCELADO: admin
-    EN_PREPARACION --> CANCELADO: admin
-    LISTO --> CANCELADO: admin
+    [*] --> PENDIENTE: comprador crea (descuenta stock)
+    PENDIENTE --> CONFIRMADO: vendedor acepta
+    CONFIRMADO --> EN_PREPARACION: vendedor
+    EN_PREPARACION --> LISTO: vendedor
+    LISTO --> COMPLETADO: vendedor entrega (pago = pagado)
+    PENDIENTE --> CANCELADO: comprador, vendedor o admin
+    CONFIRMADO --> CANCELADO: vendedor o admin
+    EN_PREPARACION --> CANCELADO: vendedor o admin
+    LISTO --> CANCELADO: vendedor o admin
 ```
 
-Al cancelar, el admin devuelve el stock de cada línea, en una transacción con bloqueo de filas. Un pedido `COMPLETADO` no se puede cancelar. Si estaba `pagado`, la respuesta indica `requiereReembolso`, pero el estado de pago no cambia porque no hay pasarela.
+Cualquier cancelación devuelve el stock de cada línea (`pedidos/inventario.ts`, compartido con el panel admin) en una transacción con bloqueo de filas, y guarda quién canceló y por qué. Un pedido `COMPLETADO` no se puede cancelar. Si estaba `pagado`, la respuesta del admin indica `requiereReembolso`, pero el estado de pago no cambia porque no hay pasarela.
+
+Aceptar el pedido todavía **no emite la factura electrónica**: el módulo SRI (`/sri/facturas`) existe, pero no está enlazado a los pedidos. Cuando se enlace, `facturas_sri.pedido_id` debe apuntar al pedido.
 
 ### Tienda
 
@@ -401,18 +414,24 @@ La regla **no cambia** el estado guardado del producto: al reactivar una tienda 
 - `productos.precio` se guarda **sin IVA**. El precio final es `precio × (1 + tarifa_iva / 100)`, redondeado a 2 decimales.
 - Las columnas `numeric` llegan de PostgreSQL como texto. Las entidades usan un transformer (`common/transformers/numeric.transformer.ts`) para devolver números. Si agregan una columna de dinero, úsenlo.
 - Usen `numeric(10,2)` para dinero (algunas columnas antiguas no tienen escala: problema P7).
+- **Pedidos.** Por línea: `subtotal = precio × cantidad`; el descuento del cupón se reparte por línea; `valor_iva = (subtotal − descuento) × tarifa_iva / 100`. Cada valor se redondea a 2 decimales por línea, y el pedido suma las líneas. El envío cuesta $2,50 por tienda y es gratis desde $20 de subtotal; no lleva IVA.
+- **Cupón de bienvenida** `HORIZONTE10`: 10 % sobre el subtotal, solo si el comprador no tiene pedidos anteriores sin cancelar. Está escrito en `pedidos.service.ts`; no hay tabla de cupones.
 
 ### 6.3 Stock
 
 - `NULL` = ilimitado, `0` = agotado.
-- Hoy el stock solo cambia cuando lo edita el vendedor o cuando el admin cancela un pedido (lo devuelve). **Comprar no descuenta stock**, porque no existe la compra. Cuando se implemente, debe descontarse en la misma transacción que crea el pedido, con bloqueo de filas (`pessimistic_write`), como ya lo hace la cancelación.
+- El stock se **descuenta al crear el pedido** (no al aceptarlo), en la misma transacción y con bloqueo de filas (`pessimistic_write`), así dos compras simultáneas no venden la misma unidad. Si llega a 0, el producto pasa a `AGOTADO` y sale del catálogo.
+- Cancelar un pedido (comprador, vendedor o admin) lo devuelve; un producto `AGOTADO` que recupera stock vuelve a `PUBLICADO`.
+- Los productos con stock `NULL` (ilimitado) no se tocan. Los servicios no se compran por el carrito.
 
 ### 6.4 Borrados en cascada
 
-Borrar un **usuario** intenta borrar en cascada su perfil de vendedor, su tienda, sus productos, sus solicitudes, las suscripciones de su tienda y **sus pedidos** (como comprador y como tienda). El borrado falla, y no se borra nada, si:
+Borrar un **usuario** intenta borrar en cascada su perfil de vendedor, su tienda, sus productos, sus solicitudes y las suscripciones de su tienda. El borrado falla, y no se borra nada, si:
 
 - tiene facturas emitidas como vendedor (`RESTRICT` en `facturas_sri`), o
-- alguno de esos pedidos tiene líneas en `detalle_pedidos` (la FK no tiene cascada).
+- tiene pedidos, como comprador o a través de su tienda (`RESTRICT` en `pedidos`). El historial de compras se conserva siempre.
+
+Borrar un producto deja sus líneas de pedido con `productoId` en `NULL`; el pedido conserva el nombre y el precio copiados.
 
 En la práctica no se borran usuarios: se cambia su `estado`.
 
@@ -420,17 +439,15 @@ En la práctica no se borran usuarios: se cambia su `estado`.
 
 ## 7. Problemas conocidos
 
-Ordenados por cuánto afectan al trabajo del comprador. Cuando se resuelva alguno, quítenlo de aquí en el mismo pull request. (Ya resueltos: P2, "el registro de un vendedor no crea perfil ni tienda", con la configuración inicial de la tienda; y P5, "nadie aprueba productos", con la moderación de productos.)
+Ordenados por cuánto afectan al trabajo del comprador. Cuando se resuelva alguno, quítenlo de aquí en el mismo pull request. (Ya resueltos: P2, "el registro de un vendedor no crea perfil ni tienda", con la configuración inicial de la tienda; P5, "nadie aprueba productos", con la moderación de productos; y P6 y P9, "los pedidos se borran en cascada" y "las líneas no guardan el IVA ni tienen FK al producto", con la migración `PedidosComprador`.)
 
 | # | Problema | Efecto | Propuesta |
 |---|---|---|---|
 | P1 | **Dos tablas de historias**: el vendedor escribe en `solicitudes_historia_producto` y el admin modera `historias_productos`. | Las historias del vendedor nunca llegan a moderación ni al comprador. | Quedarse con `solicitudes_historia_producto` (tiene FKs), apuntar el panel admin ahí y eliminar `historias_productos`. |
 | P3 | **Datos del vendedor duplicados** entre `tiendas` (enlazada al usuario) y `perfiles_vendedor` (enlazado a productos). | Hay que unir tres tablas para ir de un producto a su tienda; los datos (RUC, email) pueden quedar distintos. | A mediano plazo, que `tiendas` apunte a `perfiles_vendedor` o unificar ambas. |
 | P4 | El admin no tiene endpoints para `solicitudes_actualizacion_perfil`. | Los cambios de RUC que pide el vendedor quedan pendientes para siempre. | Endpoints de aprobación en el panel admin. |
-| P6 | `pedidos.comprador_id` y `pedidos.tienda_id` borran en cascada. | Borrar un usuario o una tienda borra su historial de compras, que puede ser necesario para la contabilidad o el SRI. | Cambiar a `RESTRICT` o `SET NULL`, y no borrar usuarios (solo desactivarlos). |
-| P7 | Montos sin escala fija: `detalle_pedidos.precioUnitario` y `subtotal`, `planes_suscripcion.precioMensual` y `comisionPorcentaje`. | Pueden guardar más de 2 decimales. | Migración a `numeric(10,2)`. |
+| P7 | Montos sin escala fija: `planes_suscripcion.precioMensual` y `comisionPorcentaje` (las de `detalle_pedidos` ya son `numeric(10,2)`). | Pueden guardar más de 2 decimales. | Migración a `numeric(10,2)`. |
 | P8 | Tablas sin uso: `servicios` y `producto_detalles`. | Confunden a quien lee el esquema. | Decidir si se usan; si no, eliminarlas en una migración. |
-| P9 | `detalle_pedidos` no tiene FK a `productos` ni guarda la tarifa de IVA de la línea. | No se puede reconstruir el IVA de un pedido antiguo si cambia el producto. | Al implementar los pedidos: agregar `tarifa_iva` y `valor_iva` por línea, y FK con `SET NULL`. |
 | P10 | Relaciones solo lógicas, sin FK: `productos.categoria_id`, `suscripciones_vendedores.plan_id`, `facturas_sri.pedido_id`, `historias_productos.*`. | La base acepta IDs que no existen. | Convertirlas a uuid con FK cuando se toquen esas partes. |
 | P11 | Nombres de columnas mezclados: la mayoría en `snake_case` y algunas en `camelCase` (`estadoPedido`, `pedidoId`, `precioMensual`…). | En SQL hay que escribir esas con comillas (`"estadoPedido"`). | Columnas nuevas siempre en `snake_case` (sección 8). |
 

@@ -67,6 +67,10 @@ const paraVista = (p: Producto): Producto => (p.pausado ? { ...p, estado: 'DESAC
 
 const ESTADOS_EN_CATALOGO: Producto['estado'][] = ['PUBLICADO', 'AGOTADO', 'DESACTIVADO'];
 
+/** El panel trabaja con fechas locales "AAAA-MM-DD HH:MM"; el backend envía ISO en UTC. */
+const pedidoParaVista = (p: Pedido): Pedido => ({ ...p, fechaCreacion: stamp(new Date(p.fechaCreacion)) });
+const pedidosParaVista = (lista: Pedido[]) => lista.map(pedidoParaVista);
+
 export const SellerProvider = ({ children }: { children: ReactNode }) => {
   const platform = usePlatform();
   const { notify, setProducts, setOrders, setStories, setFiscalRequests, setProfileRequests } = platform;
@@ -88,14 +92,16 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
   );
   const [miTienda, setMiTienda] = useState<Tienda | null>(null);
   const [categoriasApi, setCategoriasApi] = useState<CategoriaApi[] | null>(null);
+  const [apiOrders, setApiOrders] = useState<Pedido[] | null>(null);
 
   const cargarDatosVendedor = useCallback(async () => {
-    const [perfilRes, productosRes, historiasRes] = await Promise.all([
+    const [perfilRes, productosRes, historiasRes, pedidosRes] = await Promise.all([
       sellerApi.getPerfil(),
       sellerApi.getProductos(),
       sellerApi.getHistorias(),
+      sellerApi.getPedidos(),
     ]);
-    return { perfilRes, productosRes, historiasRes };
+    return { perfilRes, productosRes, historiasRes, pedidosRes };
   }, []);
 
   // notify cambia de identidad en cada render de la plataforma: se lee desde una ref para que la
@@ -117,7 +123,19 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     setApiStories(null);
     setMiTienda(null);
     setCategoriasApi(null);
+    setApiOrders(null);
   }
+
+  // Pedidos nuevos: se consultan cada 30 s mientras el vendedor está en su panel.
+  useEffect(() => {
+    if (!tokenVendedor || !enPanel || cuenta !== 'lista') return;
+    const intervalo = setInterval(() => {
+      sellerApi.getPedidos().then((l) => setApiOrders(pedidosParaVista(l))).catch(() => {
+        // Un fallo puntual de red no interrumpe el panel; se reintenta en el siguiente ciclo.
+      });
+    }, 30_000);
+    return () => clearInterval(intervalo);
+  }, [tokenVendedor, enPanel, cuenta]);
 
   // Sincronización con el backend al entrar al panel con una sesión de vendedor (y al cambiar de cuenta)
   useEffect(() => {
@@ -137,11 +155,12 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
           setCuenta('sin-tienda');
           return;
         }
-        const { perfilRes, productosRes, historiasRes } = await cargarDatosVendedor();
+        const { perfilRes, productosRes, historiasRes, pedidosRes } = await cargarDatosVendedor();
         if (cancelled) return;
         setApiProfile(perfilRes);
         setApiProducts(productosRes.map(paraVista));
         setApiStories(historiasRes);
+        setApiOrders(pedidosParaVista(pedidosRes));
         setCuenta('lista');
       } catch (err) {
         if (cancelled) return;
@@ -173,13 +192,28 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
   // Pedidos y solicitudes aún no vienen del backend: con una cuenta real no se muestran los de
   // ejemplo, para que un vendedor nuevo no vea ventas ajenas como si fueran suyas.
   const esDemo = cuenta === 'demo';
-  const orders = esDemo ? platform.orders.filter((o) => o.tiendaId === STORE_ID) : [];
+  const orders = esDemo ? platform.orders.filter((o) => o.tiendaId === STORE_ID) : apiOrders ?? [];
   const stories = apiStories ?? platform.stories.filter((s) => s.vendedorId === SELLER_ID);
   const changeRequests = esDemo ? platform.fiscalRequests.filter((r) => r.vendedorId === SELLER_ID) : [];
   const profileRequests = esDemo ? platform.profileRequests.filter((r) => r.vendedorId === SELLER_ID) : [];
 
   const patchOrder = (id: string, patch: Partial<Pedido>) =>
     setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, ...patch, fechaActualizacion: stamp(new Date()) } : o)));
+
+  /** Ejecuta una acción del vendedor sobre un pedido en el backend y aplica el resultado. */
+  const accionPedido = async (id: string, accion: () => Promise<Pedido>, mensaje: string) => {
+    try {
+      const actualizado = await accion();
+      setApiOrders((prev) => prev?.map((o) => (o.id === id ? pedidoParaVista(actualizado) : o)) ?? prev);
+      // Cancelar devuelve stock: se refresca el inventario.
+      if (actualizado.estadoPedido === 'CANCELADO') {
+        setApiProducts((await sellerApi.getProductos()).map(paraVista));
+      }
+      notify(mensaje);
+    } catch (err) {
+      notify(extractNestErrorMessage(err), 'error');
+    }
+  };
 
   /* Suma (o resta) las unidades de un pedido al inventario */
   const moveStock = (order: Pedido, sign: 1 | -1) => {
@@ -216,10 +250,11 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
       try {
         const mi = await sellerApi.configurarTienda(datos);
         setMiTienda(mi.tienda);
-        const { perfilRes, productosRes, historiasRes } = await cargarDatosVendedor();
+        const { perfilRes, productosRes, historiasRes, pedidosRes } = await cargarDatosVendedor();
         setApiProfile(perfilRes);
         setApiProducts(productosRes.map(paraVista));
         setApiStories(historiasRes);
+        setApiOrders(pedidosParaVista(pedidosRes));
         setCuenta('lista');
         window.scrollTo({ top: 0 });
         notify('¡Listo! Tu tienda fue enviada a revisión. Mientras tanto puedes preparar tus productos.');
@@ -242,6 +277,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     confirmOrder: (id) => {
       const order = orders.find((o) => o.id === id);
       if (!order || order.estadoPedido !== 'PENDIENTE') return undefined;
+      if (usarApi()) return accionPedido(id, () => sellerApi.avanzarPedido(id, 'CONFIRMADO'), `Pedido ${order.numeroPedido} aceptado.`);
       const last = Math.max(0, ...orders.map((o) => Number(o.numeroFactura?.split('-')[2]) || 0));
       const numeroFactura = `${profile.establecimiento}-${profile.puntoEmision}-${String(last + 1).padStart(9, '0')}`;
       patchOrder(id, { estadoPedido: 'CONFIRMADO', numeroFactura });
@@ -254,6 +290,13 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
       const order = orders.find((o) => o.id === id);
       const step = order && NEXT_ORDER_STEP[order.estadoPedido];
       if (!order || !step) return;
+      if (usarApi()) {
+        return accionPedido(
+          id,
+          () => sellerApi.avanzarPedido(id, step.next as 'EN_PREPARACION' | 'LISTO' | 'COMPLETADO'),
+          step.next === 'COMPLETADO' ? `Pedido ${order.numeroPedido} entregado.` : `Pedido ${order.numeroPedido}: ${step.label.toLowerCase()}.`,
+        );
+      }
       patchOrder(id, {
         estadoPedido: step.next,
         ...(step.next === 'COMPLETADO' ? { estadoPago: 'pagado' as const } : {}),
@@ -264,6 +307,8 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     cancelOrder: (id, motivo) => {
       const order = orders.find((o) => o.id === id);
       if (!order || order.estadoPedido === 'COMPLETADO' || order.estadoPedido === 'CANCELADO') return;
+      // Con la API el backend devuelve el stock al inventario.
+      if (usarApi()) return accionPedido(id, () => sellerApi.cancelarPedido(id, motivo), `Pedido ${order.numeroPedido} cancelado.`);
       if (order.numeroFactura) moveStock(order, 1);
       patchOrder(id, { estadoPedido: 'CANCELADO', motivoCancelacion: motivo });
       notify(`Pedido ${order.numeroPedido} cancelado.`);

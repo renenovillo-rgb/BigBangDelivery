@@ -46,10 +46,13 @@ export interface SellerContextValue {
   setStoreOpen: (open: boolean) => void;
   updateSettings: (patch: Partial<SellerSettings>) => void;
 
-  /** Acepta el pedido, emite la factura y descuenta el stock. Devuelve el N° de factura. */
-  confirmOrder: (id: string) => string | undefined;
-  advanceOrder: (id: string) => void;
-  cancelOrder: (id: string, motivo: string) => void;
+  /**
+   * Acepta el pedido. En modo de ejemplo también simula la factura y descuenta el stock;
+   * con la API el stock ya se reservó al crear el pedido y la factura aún no se emite.
+   */
+  confirmOrder: (id: string) => string | undefined | Promise<void>;
+  advanceOrder: (id: string) => void | Promise<void>;
+  cancelOrder: (id: string, motivo: string) => void | Promise<void>;
 
   /** Devuelve false si no se pudo guardar (por ejemplo, límite del plan). */
   saveProduct: (form: ProductForm, editingId: string | null, asDraft: boolean) => boolean | Promise<boolean>;

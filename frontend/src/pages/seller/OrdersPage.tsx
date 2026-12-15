@@ -63,7 +63,11 @@ const TotalsBox = ({ order }: { order: Pedido }) => (
 );
 
 export const SellerOrdersPage = () => {
-  const { orders, products, confirmOrder, advanceOrder, cancelOrder } = useSeller();
+  const { orders, products, confirmOrder, advanceOrder, cancelOrder, cuenta } = useSeller();
+  // Pedidos reales: el stock se reservó al crear el pedido y la factura electrónica aún no se
+  // emite desde aquí (pendiente de integrar con el módulo SRI).
+  const real = cuenta === 'lista';
+  const acceptLabel = real ? 'Aceptar pedido' : 'Aceptar y facturar';
 
   const [filter, setFilter] = useState<Filter>('TODOS');
   const [query, setQuery] = useState('');
@@ -88,7 +92,7 @@ export const SellerOrdersPage = () => {
 
   // Verifica si el inventario alcanza para aceptar el pedido
   const shortages = (o: Pedido) =>
-    o.items.filter((i) => {
+    real ? [] : o.items.filter((i) => {
       const p = products.find((x) => x.id === i.productoId);
       return p?.stock !== undefined && p.stock < i.cantidad;
     });
@@ -108,7 +112,7 @@ export const SellerOrdersPage = () => {
     setInvoiceId(null);
   };
 
-  const canCancel = (o: Pedido) => o.estadoPedido === 'CONFIRMADO' || o.estadoPedido === 'EN_PREPARACION';
+  const canCancel = (o: Pedido) => ['CONFIRMADO', 'EN_PREPARACION', 'LISTO'].includes(o.estadoPedido);
 
   return (
     <div className="space-y-5">
@@ -168,7 +172,7 @@ export const SellerOrdersPage = () => {
                   {o.estadoPedido === 'PENDIENTE' && (
                     <>
                       <Button variant="danger" size="sm" onClick={() => openCancel(o.id)}>Declinar</Button>
-                      <Button size="sm" onClick={() => openInvoice(o.id)}>Aceptar y facturar <ArrowRight className="h-4 w-4" /></Button>
+                      <Button size="sm" onClick={() => openInvoice(o.id)}>{acceptLabel} <ArrowRight className="h-4 w-4" /></Button>
                     </>
                   )}
                   {step && <Button size="sm" onClick={() => advanceOrder(o.id)}>{step.label} <ArrowRight className="h-4 w-4" /></Button>}
@@ -197,7 +201,7 @@ export const SellerOrdersPage = () => {
               {detail.estadoPedido === 'PENDIENTE' && (
                 <>
                   <Button variant="danger" onClick={() => openCancel(detail.id)}>Declinar</Button>
-                  <Button onClick={() => openInvoice(detail.id)}>Aceptar y facturar</Button>
+                  <Button onClick={() => openInvoice(detail.id)}>{acceptLabel}</Button>
                 </>
               )}
               {canCancel(detail) && <Button variant="danger" onClick={() => openCancel(detail.id)}><Ban className="h-4 w-4" /> Cancelar pedido</Button>}
@@ -228,6 +232,7 @@ export const SellerOrdersPage = () => {
               <p className="font-bold text-[#2F3A2F]">{detail.nombreCliente}</p>
               <p className="flex items-center gap-2 text-[#2F3A2F]/70"><FileText className="h-4 w-4 text-[#86A789]" /> {detail.identificacionCliente}</p>
               <p className="flex items-start gap-2 text-[#2F3A2F]/70"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#86A789]" /> {detail.direccionEntrega}</p>
+              {detail.notas && <p className="rounded-xl bg-[#F8EBC2]/60 px-3 py-2 text-[13px] text-[#6B5410]"><b>Nota del comprador:</b> {detail.notas}</p>}
               <a href={`tel:${detail.telefonoCliente}`} className="inline-flex items-center gap-2 font-semibold text-[#4F6F52]">
                 <Phone className="h-4 w-4" /> {detail.telefonoCliente}
               </a>
@@ -254,12 +259,12 @@ export const SellerOrdersPage = () => {
         <Modal
           wide
           onClose={() => setInvoiceId(null)}
-          title="Aceptar pedido y emitir factura"
-          subtitle="Verifica los datos del cliente antes de emitir la factura electrónica (SRI)."
+          title={real ? 'Aceptar pedido' : 'Aceptar pedido y emitir factura'}
+          subtitle={real ? 'Verifica el pedido y los datos del cliente antes de aceptarlo.' : 'Verifica los datos del cliente antes de emitir la factura electrónica (SRI).'}
           footer={(
             <>
               <Button variant="secondary" onClick={() => setInvoiceId(null)}>Volver</Button>
-              <Button onClick={submitInvoice} disabled={shortages(invoice).length > 0}>Confirmar y generar factura</Button>
+              <Button onClick={submitInvoice} disabled={shortages(invoice).length > 0}>{real ? 'Aceptar pedido' : 'Confirmar y generar factura'}</Button>
             </>
           )}
         >
@@ -305,7 +310,10 @@ export const SellerOrdersPage = () => {
 
             <TotalsBox order={invoice} />
             <p className="flex items-center gap-2 text-xs text-[#2F3A2F]/55">
-              <Truck className="h-4 w-4" /> Al confirmar, el stock se descuenta y el pedido pasa a “Confirmado”.
+              <Truck className="h-4 w-4" />
+              {real
+                ? 'El stock ya quedó reservado cuando el comprador hizo el pedido. Al aceptarlo pasa a “Confirmado” y el comprador ya no puede cancelarlo.'
+                : 'Al confirmar, el stock se descuenta y el pedido pasa a “Confirmado”.'}
             </p>
           </div>
         </Modal>
@@ -346,6 +354,9 @@ export const SellerOrdersPage = () => {
                 className={`${inputCls} resize-none`}
               />
             </Field>
+            {real && (
+              <p className="rounded-2xl bg-[#DCE8D2]/60 p-3.5 text-xs text-[#3E5C41]">Las unidades del pedido vuelven a tu inventario.</p>
+            )}
             {cancelling.numeroFactura && (
               <p className="rounded-2xl bg-[#F8EBC2]/70 p-3.5 text-xs text-[#6B5410]">
                 Este pedido ya tiene la factura {cancelling.numeroFactura}. Recuerda emitir la nota de crédito correspondiente. El stock volverá a tu inventario.
