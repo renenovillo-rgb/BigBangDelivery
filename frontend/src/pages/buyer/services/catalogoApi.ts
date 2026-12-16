@@ -72,4 +72,7 @@ export const catalogoApi = {
   /** Primera página del catálogo (hasta 100 ítems): el filtrado fino se hace en pantalla. */
   getProductos: (tipo: 'productos' | 'servicios') =>
     get<PaginaCatalogo>(`/catalogo/productos?tipo=${tipo}&limit=${LIMITE}`),
+
+  /** Detalle individual de un producto o servicio público por su UUID. */
+  getProducto: (id: string) => get<ProductoCatalogo>(`/catalogo/productos/${id}`),
 };

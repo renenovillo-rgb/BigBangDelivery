@@ -16,7 +16,8 @@ export type AccionAuditoria =
   | 'CATEGORIA_ACTUALIZADA'
   | 'USUARIO_ESTADO'
   | 'PEDIDO_CANCELADO'
-  | 'PRODUCTO_MODERADO';
+  | 'PRODUCTO_MODERADO'
+  | 'COMISION_LIQUIDADA';
 
 export type EntidadAuditada =
   | 'tienda'
@@ -24,7 +25,8 @@ export type EntidadAuditada =
   | 'categoria'
   | 'usuario'
   | 'pedido'
-  | 'producto';
+  | 'producto'
+  | 'comision';
 
 /**
  * Bitácora de acciones administrativas: quién hizo qué, sobre qué y cuándo.

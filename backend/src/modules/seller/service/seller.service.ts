@@ -17,6 +17,8 @@ import { UpdateProductDto } from '../dto/update-product.dto';
 import { CreateStoryRequestDto } from '../dto/create-story-request.dto';
 import { Tienda } from '../../../entities/tienda.entity';
 import { Categoria } from '../../../entities/categoria.entity';
+import { SuscripcionVendedor } from '../../../entities/suscripcion-vendedor.entity';
+import { PlanSuscripcion } from '../../../entities/plan-suscripcion.entity';
 import { User } from '../../users/entities/user.entity';
 import { ConfigurarTiendaDto } from '../dto/configurar-tienda.dto';
 
@@ -66,6 +68,10 @@ export class SellerService {
     private readonly tiendaRepo: Repository<Tienda>,
     @InjectRepository(Categoria)
     private readonly categoriaRepo: Repository<Categoria>,
+    @InjectRepository(SuscripcionVendedor)
+    private readonly suscripcionRepo: Repository<SuscripcionVendedor>,
+    @InjectRepository(PlanSuscripcion)
+    private readonly planRepo: Repository<PlanSuscripcion>,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -180,7 +186,39 @@ export class SellerService {
       this.perfilRepo.findOne({ where: { usuarioId } }),
       this.tiendaRepo.findOne({ where: { vendedorId: usuarioId } }),
     ]);
-    return { configurada: Boolean(perfil && tienda), perfil, tienda };
+
+    let suscripcion: SuscripcionVendedor | null = null;
+    let plan: PlanSuscripcion | null = null;
+
+    if (tienda) {
+      suscripcion =
+        (await this.suscripcionRepo.findOne({
+          where: { tiendaId: tienda.id, estado: 'activa' },
+          order: { fechaFin: 'DESC' },
+        })) ??
+        (await this.suscripcionRepo.findOne({
+          where: { tiendaId: tienda.id },
+          order: { fechaFin: 'DESC' },
+        }));
+
+      if (suscripcion && UUID_RE.test(suscripcion.planId)) {
+        plan = await this.planRepo.findOne({ where: { id: suscripcion.planId } });
+      }
+    }
+
+    if (!plan) {
+      plan =
+        (await this.planRepo.findOne({ where: { nombre: 'Básico', activo: true } })) ??
+        (await this.planRepo.findOne({ where: { activo: true }, order: { precioMensual: 'ASC' } }));
+    }
+
+    return {
+      configurada: Boolean(perfil && tienda),
+      perfil,
+      tienda,
+      suscripcion,
+      plan,
+    };
   }
 
   /**
@@ -254,7 +292,14 @@ export class SellerService {
         }),
       );
 
-      return { configurada: true, perfil, tienda };
+      const plan =
+        (await manager.findOne(PlanSuscripcion, { where: { nombre: 'Básico', activo: true } })) ??
+        (await manager.findOne(PlanSuscripcion, {
+          where: { activo: true },
+          order: { precioMensual: 'ASC' },
+        }));
+
+      return { configurada: true, perfil, tienda, suscripcion: null, plan };
     });
   }
 

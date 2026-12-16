@@ -1,6 +1,8 @@
 import type {
   Categoria,
+  EmisorFacturaCliente,
   EstadoHistoria,
+  EstadoLiquidacionComision,
   EstadoTienda,
   EstadoUsuario,
   Pedido,
@@ -51,14 +53,15 @@ export type AccionAuditoria =
   | 'CATEGORIA_ACTUALIZADA'
   | 'USUARIO_ESTADO'
   | 'PEDIDO_CANCELADO'
-  | 'PRODUCTO_MODERADO';
+  | 'PRODUCTO_MODERADO'
+  | 'COMISION_LIQUIDADA';
 
 export interface RegistroAuditoria {
   id: string;
   adminId: string | null;
   admin?: Pick<Usuario, 'id' | 'nombres' | 'apellidos'> | null;
   accion: AccionAuditoria;
-  entidad: 'tienda' | 'historia' | 'categoria' | 'usuario' | 'pedido' | 'producto';
+  entidad: 'tienda' | 'historia' | 'categoria' | 'usuario' | 'pedido' | 'producto' | 'comision';
   entidadId: string;
   detalle: Record<string, unknown>;
   fecha: string;
@@ -91,6 +94,58 @@ export interface CancelarPedidoResponse {
 export interface AdminSuscripcion extends SuscripcionVendedor {
   tienda?: Tienda;
   plan?: PlanSuscripcion;
+}
+
+export interface AdminLiquidacionComision {
+  id: string;
+  numeroFacturaPlataforma: string;
+  pedidoId: string;
+  tiendaId: string;
+  montoBrutoPedido: number;
+  porcentajeComision: number;
+  montoComision: number;
+  montoNetoComercio: number;
+  emisorFacturaCliente: EmisorFacturaCliente;
+  estadoLiquidacion: EstadoLiquidacionComision;
+  fechaEmision: string;
+  fechaLiquidacion: string | null;
+  tienda?: {
+    id: string;
+    nombreComercial: string;
+    ruc: string;
+    emailComercial: string;
+    telefono: string;
+    direccion: string;
+  };
+  pedido?: {
+    id: string;
+    numeroPedido: string;
+    subtotal: number;
+    descuento: number;
+    montoIva: number;
+    costoEnvio: number;
+    total: number;
+    medioPago: string;
+    estadoPedido: string;
+    estadoPago: string;
+    fechaCreacion: string;
+  };
+}
+
+export interface AdminResumenComisiones {
+  totalBrutoVendido: number;
+  totalComisionesPlataforma: number;
+  totalNetoComercios: number;
+  totalPendienteLiquidar: number;
+  totalLiquidado: number;
+  cantidadLiquidaciones: number;
+  cantidadPendientes: number;
+  cantidadLiquidadas: number;
+}
+
+export interface AdminComisionesResponse {
+  resumen: AdminResumenComisiones;
+  items: AdminLiquidacionComision[];
 }
 
 export interface CreateCategoriaInput {
@@ -257,4 +312,13 @@ export const adminService = {
   // Suscripciones
   getSuscripciones: (): Promise<AdminSuscripcion[]> =>
     requestJson<AdminSuscripcion[]>('/admin/subscriptions'),
+
+  // Comisiones y facturas internas de plataforma
+  getComisiones: (): Promise<AdminComisionesResponse> =>
+    requestJson<AdminComisionesResponse>('/admin/commissions'),
+
+  liquidarComision: (id: string): Promise<AdminLiquidacionComision> =>
+    requestJson<AdminLiquidacionComision>(`/admin/commissions/${id}/liquidate`, {
+      method: 'PATCH',
+    }),
 };

@@ -27,6 +27,10 @@ export interface UsuarioSesion {
   nombres?: string;
   apellidos?: string;
   rol: RolUsuario;
+  /** El backend también los envía; el comprador los usa para prellenar la facturación. */
+  numeroCedula?: string;
+  telefono?: string;
+  direccionPrincipal?: string;
 }
 
 export interface AuthResponse {
@@ -147,6 +151,9 @@ export const authService = {
         nombres: typeof candidate.nombres === 'string' ? candidate.nombres : undefined,
         apellidos: typeof candidate.apellidos === 'string' ? candidate.apellidos : undefined,
         rol: candidate.rol,
+        numeroCedula: typeof candidate.numeroCedula === 'string' ? candidate.numeroCedula : undefined,
+        telefono: typeof candidate.telefono === 'string' ? candidate.telefono : undefined,
+        direccionPrincipal: typeof candidate.direccionPrincipal === 'string' ? candidate.direccionPrincipal : undefined,
       };
     } catch {
       return null;

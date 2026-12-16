@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  BarChart3, BookOpen, Bell, LayoutDashboard, Menu, Package, Receipt, Settings, Store, UserRound, X,
+  BarChart3, BookOpen, Bell, LayoutDashboard, LogOut, Menu, Package, Receipt, Settings, Store, UserRound, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { useSeller } from './sellerContext';
 import { ConfigurarTiendaPage } from './ConfigurarTiendaPage';
 import { BrandInline, Container } from '../../components/ui';
-import { ViewSwitcher } from '../../components/ViewSwitcher';
 
 interface NavItem { to: string; label: string; icon: LucideIcon; badge?: number }
 
@@ -25,9 +25,15 @@ const SECTION_TITLES: Record<string, string> = {
 
 export const SellerLayout = () => {
   const { profile, orders, storeOpen, setStoreOpen, cuenta, miTienda } = useSeller();
+  const { logout } = useAuth();
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(isDesktop);
+
+  const handleLogout = () => {
+    logout();
+    navigate('/login', { replace: true });
+  };
 
   // Mientras no hay tienda configurada no se muestra el perfil de ejemplo.
   const sinTienda = cuenta === 'cargando' || cuenta === 'sin-tienda';
@@ -141,15 +147,23 @@ export const SellerLayout = () => {
           ))}
         </nav>
 
-        <div className="border-t border-[#2F3A2F]/10 p-4">
+        <div className="space-y-1 border-t border-[#2F3A2F]/10 p-4">
           <Link
-            to="/comprador"
+            to="/catalogo"
             onClick={closeOnMobile}
             className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-sm font-semibold text-[#2F3A2F] transition hover:bg-[#DCE8D2]/60"
           >
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#DCE8D2] text-[#4F6F52]"><Store className="h-4 w-4" /></span>
-            Ver como comprador
+            Ver catálogo
           </Link>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-sm font-semibold text-[#9A3F2A] transition hover:bg-[#F2D9D0]/70"
+          >
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#F2D9D0] text-[#9A3F2A]"><LogOut className="h-4 w-4" /></span>
+            Cerrar sesión
+          </button>
         </div>
       </aside>
 
@@ -221,14 +235,6 @@ export const SellerLayout = () => {
           © Horizonte Sostenible · Panel del vendedor · Ecuador
         </footer>
       </div>
-
-      <ViewSwitcher
-        role="vendedor"
-        title="Navegar pantallas"
-        items={groups.flatMap((g) => g.items).map((i) => ({ id: i.to, label: i.label, icon: i.icon }))}
-        activeId={`/vendedor/${pathname.split('/')[2] ?? 'resumen'}`}
-        onSelect={(to) => navigate(to)}
-      />
     </div>
   );
 };

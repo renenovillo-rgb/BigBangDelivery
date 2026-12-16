@@ -8,6 +8,8 @@ import { SellerController } from './controller/seller.controller';
 import { SellerService } from './service/seller.service';
 import { Tienda } from '../../entities/tienda.entity';
 import { Categoria } from '../../entities/categoria.entity';
+import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity';
+import { PlanSuscripcion } from '../../entities/plan-suscripcion.entity';
 
 @Module({
   imports: [
@@ -18,10 +20,12 @@ import { Categoria } from '../../entities/categoria.entity';
       SolicitudHistoriaEntity,
       Tienda,
       Categoria,
+      SuscripcionVendedor,
+      PlanSuscripcion,
     ]),
   ],
   controllers: [SellerController],
   providers: [SellerService],
-  exports: [SellerService, TypeOrmModule], // Exportado para que el módulo SRI pueda consultar el perfil fiscal del vendedor
+  exports: [SellerService, TypeOrmModule],
 })
 export class SellerModule {}

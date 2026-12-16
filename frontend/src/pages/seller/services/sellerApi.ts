@@ -1,10 +1,13 @@
 import { extractNestErrorMessage } from '../../utils/nestError';
 import type {
   ModalidadServicio,
+  Pedido,
   PerfilVendedor,
+  PlanSuscripcion,
   Producto,
   SolicitudActualizacionPerfil,
   SolicitudHistoriaProducto,
+  SuscripcionVendedor,
   TarifaIva,
   Tienda,
   TipoItem,
@@ -132,11 +135,18 @@ export interface CategoriaApi {
   icono?: string | null;
 }
 
-/** Estado de la cuenta del vendedor: si ya configuró su tienda y en qué estado está. */
+/** Estado de la cuenta del vendedor: si ya configuró su tienda, su estado y su suscripción real. */
 export interface MiTienda {
   configurada: boolean;
   perfil: PerfilVendedor | null;
   tienda: Tienda | null;
+  suscripcion?: SuscripcionVendedor | null;
+  plan?: PlanSuscripcion | null;
+}
+
+export interface AvanzarPedidoOpciones {
+  nota?: string;
+  evidenciaUrl?: string;
 }
 
 export interface ConfigurarTiendaPayload {
@@ -212,6 +222,27 @@ export const sellerApi = {
     request<void>(`/vendedor/productos/${id}`, {
       method: 'DELETE',
     }),
+
+  // --- PEDIDOS ---
+  getPedidos: () => request<Pedido[]>('/vendedor/pedidos'),
+
+  /** Avanza un paso: se envía el estado destino, nota operativa opcional y evidencia fotográfica al completar. */
+  avanzarPedido: (
+    id: string,
+    estado: 'CONFIRMADO' | 'EN_PREPARACION' | 'LISTO' | 'COMPLETADO',
+    opciones?: AvanzarPedidoOpciones,
+  ) =>
+    request<Pedido>(`/vendedor/pedidos/${id}/estado`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        estado,
+        ...(opciones?.nota?.trim() ? { nota: opciones.nota.trim() } : {}),
+        ...(opciones?.evidenciaUrl?.trim() ? { evidenciaUrl: opciones.evidenciaUrl.trim() } : {}),
+      }),
+    }),
+
+  cancelarPedido: (id: string, motivo: string) =>
+    request<Pedido>(`/vendedor/pedidos/${id}/cancelar`, { method: 'PATCH', body: JSON.stringify({ motivo }) }),
 
   // --- HISTORIAS ---
   getHistorias: () => request<SolicitudHistoriaProducto[]>('/vendedor/historias'),

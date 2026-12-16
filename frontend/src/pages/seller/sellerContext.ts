@@ -3,7 +3,11 @@ import type {
   PerfilVendedor, Pedido, PlanSuscripcion, Producto, SolicitudActualizacionPerfil,
   SolicitudHistoriaProducto, SuscripcionVendedor, Tienda,
 } from '../../types';
-import type { CategoriaApi, ConfigurarTiendaPayload } from './services/sellerApi';
+import type {
+  AvanzarPedidoOpciones,
+  CategoriaApi,
+  ConfigurarTiendaPayload,
+} from './services/sellerApi';
 import type { Seller } from '../buyer/catalog';
 import type { ProfileRequest, PublicProfileChanges } from '../../platform/platformData';
 import type { ProductForm, SellerSettings } from './sellerData';
@@ -22,6 +26,8 @@ export interface SellerContextValue {
   profile: PerfilVendedor;
   plan: PlanSuscripcion;
   subscription: SuscripcionVendedor;
+  /** En modo real indica si la tienda ya tiene una suscripción activa en base de datos */
+  tieneSuscripcionReal: boolean;
   settings: SellerSettings;
   storeOpen: boolean;
   products: Producto[];
@@ -46,10 +52,16 @@ export interface SellerContextValue {
   setStoreOpen: (open: boolean) => void;
   updateSettings: (patch: Partial<SellerSettings>) => void;
 
-  /** Acepta el pedido, emite la factura y descuenta el stock. Devuelve el N° de factura. */
-  confirmOrder: (id: string) => string | undefined;
-  advanceOrder: (id: string) => void;
-  cancelOrder: (id: string, motivo: string) => void;
+  /**
+   * Acepta el pedido. En modo de ejemplo también simula la factura y descuenta el stock;
+   * con la API el stock ya se reservó al crear el pedido y la factura aún no se emite.
+   */
+  confirmOrder: (
+    id: string,
+    opciones?: AvanzarPedidoOpciones,
+  ) => string | undefined | Promise<boolean>;
+  advanceOrder: (id: string, opciones?: AvanzarPedidoOpciones) => boolean | Promise<boolean>;
+  cancelOrder: (id: string, motivo: string) => void | Promise<void>;
 
   /** Devuelve false si no se pudo guardar (por ejemplo, límite del plan). */
   saveProduct: (form: ProductForm, editingId: string | null, asDraft: boolean) => boolean | Promise<boolean>;

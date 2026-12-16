@@ -3,6 +3,7 @@ import { AppDataSource } from '../typeorm.config';
 import { User } from '../../modules/users/entities/user.entity';
 import { Categoria } from '../../entities/categoria.entity';
 import { PlanSuscripcion } from '../../entities/plan-suscripcion.entity';
+import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity';
 import { Tienda } from '../../entities/tienda.entity';
 import {
   ProductoEntity,
@@ -44,6 +45,8 @@ async function seed() {
   const userRepository = AppDataSource.getRepository(User);
   const catRepository = AppDataSource.getRepository(Categoria);
   const planRepository = AppDataSource.getRepository(PlanSuscripcion);
+  const suscripcionRepository =
+    AppDataSource.getRepository(SuscripcionVendedor);
   const tiendaRepository = AppDataSource.getRepository(Tienda);
   const perfilVendedorRepository =
     AppDataSource.getRepository(PerfilVendedorEntity);
@@ -117,11 +120,11 @@ async function seed() {
     comisionPorcentaje: 5,
     activo: true,
   };
-  const existingPlan = await planRepository.findOne({
+  let planBasico = await planRepository.findOne({
     where: { nombre: plan.nombre },
   });
-  if (!existingPlan) {
-    await planRepository.save(planRepository.create(plan));
+  if (!planBasico) {
+    planBasico = await planRepository.save(planRepository.create(plan));
   }
 
   // 4. Perfil de Vendedor, Tienda y Productos
@@ -150,6 +153,26 @@ async function seed() {
           estado: 'aprobado',
         }),
       );
+    }
+
+    if (tienda && planBasico) {
+      const suscripcionActiva = await suscripcionRepository.findOne({
+        where: { tiendaId: tienda.id, estado: 'activa' },
+      });
+      if (!suscripcionActiva) {
+        const inicio = new Date();
+        const diasVigencia = planBasico.duracionDias || 30;
+        const fin = new Date(inicio.getTime() + diasVigencia * 86_400_000);
+        await suscripcionRepository.save(
+          suscripcionRepository.create({
+            tiendaId: tienda.id,
+            planId: planBasico.id,
+            fechaInicio: inicio,
+            fechaFin: fin,
+            estado: 'activa',
+          }),
+        );
+      }
     }
 
     let perfilVendedor = await perfilVendedorRepository.findOne({
