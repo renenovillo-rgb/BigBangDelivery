@@ -9,6 +9,7 @@ import {
   Post,
   Query,
   Req,
+  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -23,11 +24,32 @@ import {
   CancelarPedidoVendedorDto,
 } from './dto/gestion-pedido.dto';
 
-const ESTADOS: EstadoPedido[] = ['PENDIENTE', 'CONFIRMADO', 'EN_PREPARACION', 'LISTO', 'COMPLETADO', 'CANCELADO'];
+const ESTADOS: EstadoPedido[] = [
+  'PENDIENTE',
+  'CONFIRMADO',
+  'EN_PREPARACION',
+  'LISTO',
+  'COMPLETADO',
+  'CANCELADO',
+];
 
-const usuarioId = (req: any): string => req.user?.id || req.user?.sub || req.user?.userId;
+interface AuthenticatedRequest {
+  user?: {
+    id?: string;
+    sub?: string;
+    userId?: string;
+  };
+}
 
-/** Pedidos del comprador: crear desde el carrito, ver su historial y cancelar. */
+const usuarioId = (req: AuthenticatedRequest): string => {
+  const id = req.user?.id ?? req.user?.sub ?? req.user?.userId;
+  if (!id) {
+    throw new UnauthorizedException('No se pudo determinar la identidad del usuario.');
+  }
+  return id;
+};
+
+/** Pedidos del comprador: crear desde el carrito, validar cupón, ver su historial y cancelar. */
 @Controller('comprador/pedidos')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('comprador')
@@ -35,23 +57,40 @@ export class CompradorPedidosController {
   constructor(private readonly pedidosService: PedidosService) {}
 
   @Post()
-  crear(@Req() req: any, @Body() dto: CrearPedidoDto) {
+  crear(@Req() req: AuthenticatedRequest, @Body() dto: CrearPedidoDto) {
     return this.pedidosService.crearPedidos(usuarioId(req), dto);
   }
 
   @Get()
-  listar(@Req() req: any) {
+  listar(@Req() req: AuthenticatedRequest) {
     return this.pedidosService.misPedidos(usuarioId(req));
   }
 
+  @Get('validar-cupon')
+  validarCupon(
+    @Req() req: AuthenticatedRequest,
+    @Query('codigo') codigo?: string,
+    @Query('subtotal') subtotalRaw?: string,
+  ) {
+    let subtotal: number | undefined;
+    if (subtotalRaw !== undefined && subtotalRaw.trim() !== '') {
+      const parsed = Number(subtotalRaw);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        throw new BadRequestException('El subtotal debe ser un número válido mayor o igual a 0.');
+      }
+      subtotal = parsed;
+    }
+    return this.pedidosService.consultarValidezCupon(usuarioId(req), codigo, subtotal);
+  }
+
   @Get(':id')
-  detalle(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) {
+  detalle(@Req() req: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.pedidosService.miPedido(usuarioId(req), id);
   }
 
   @Patch(':id/cancelar')
   cancelar(
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CancelarPedidoCompradorDto,
   ) {
@@ -67,7 +106,7 @@ export class VendedorPedidosController {
   constructor(private readonly pedidosService: PedidosService) {}
 
   @Get()
-  listar(@Req() req: any, @Query('estado') estado?: string) {
+  listar(@Req() req: AuthenticatedRequest, @Query('estado') estado?: string) {
     if (estado && !ESTADOS.includes(estado as EstadoPedido)) {
       throw new BadRequestException(`estado debe ser uno de: ${ESTADOS.join(', ')}.`);
     }
@@ -75,13 +114,17 @@ export class VendedorPedidosController {
   }
 
   @Patch(':id/estado')
-  avanzar(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AvanzarPedidoDto) {
+  avanzar(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AvanzarPedidoDto,
+  ) {
     return this.pedidosService.avanzar(usuarioId(req), id, dto);
   }
 
   @Patch(':id/cancelar')
   cancelar(
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CancelarPedidoVendedorDto,
   ) {

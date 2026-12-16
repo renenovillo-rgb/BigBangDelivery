@@ -7,9 +7,20 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Not, Repository } from 'typeorm';
-import { Pedido, type CanceladoPor, type EstadoPedido } from '../../entities/pedido.entity';
+import {
+  Pedido,
+  type CanceladoPor,
+  type EstadoPedido,
+  type EventoHistorialPedido,
+} from '../../entities/pedido.entity';
 import { DetallePedido } from '../../entities/detalle-pedido.entity';
 import { Tienda } from '../../entities/tienda.entity';
+import {
+  LiquidacionComision,
+  type EmisorFacturaCliente,
+} from '../../entities/liquidacion-comision.entity';
+import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity';
+import { PlanSuscripcion } from '../../entities/plan-suscripcion.entity';
 import { User } from '../users/entities/user.entity';
 import { EstadoProducto, ProductoEntity, TipoItem } from '../seller/entities/product.entity';
 import { aplicarFiltroCatalogoPublico } from '../catalogo/catalogo-visibilidad';
@@ -20,8 +31,12 @@ import { reponerStock } from './inventario';
 /** Envío por tienda: gratis desde este subtotal (sin IVA, antes del descuento). */
 export const ENVIO_GRATIS_DESDE = 20;
 export const COSTO_ENVIO = 2.5;
-/** Cupón de bienvenida: 10 % en el primer pedido del comprador. */
+/** Cupón de bienvenida: 10 % en el primer pedido del comprador con compra mínima de $10.00. */
+export const CUPON_MINIMO_SUBTOTAL = 10;
 export const CUPON_BIENVENIDA = { codigo: 'HORIZONTE10', porcentaje: 10 };
+export const PORCENTAJE_COMISION_POR_DEFECTO = 10;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Siguiente paso permitido para el vendedor. */
 const SIGUIENTE_ESTADO: Partial<Record<EstadoPedido, EstadoPedido>> = {
@@ -32,7 +47,12 @@ const SIGUIENTE_ESTADO: Partial<Record<EstadoPedido, EstadoPedido>> = {
 };
 
 /** El vendedor puede cancelar hasta antes de entregar; el comprador, solo antes de la confirmación. */
-const CANCELABLE_POR_VENDEDOR: EstadoPedido[] = ['PENDIENTE', 'CONFIRMADO', 'EN_PREPARACION', 'LISTO'];
+const CANCELABLE_POR_VENDEDOR: EstadoPedido[] = [
+  'PENDIENTE',
+  'CONFIRMADO',
+  'EN_PREPARACION',
+  'LISTO',
+];
 
 const redondear = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -47,6 +67,48 @@ export class PedidosService {
   ) {}
 
   // ───────────────────────── Comprador ─────────────────────────
+
+  /**
+   * Valida el cupón en tiempo real desde el carrito del comprador sin crear un pedido.
+   */
+  async consultarValidezCupon(
+    compradorId: string,
+    codigoRaw?: string,
+    subtotal?: number,
+  ): Promise<{ valido: boolean; porcentaje: number; motivo?: string }> {
+    const codigo = (codigoRaw ?? '').trim().toUpperCase();
+    if (!codigo || codigo !== CUPON_BIENVENIDA.codigo) {
+      return {
+        valido: false,
+        porcentaje: 0,
+        motivo: 'El cupón ingresado no es válido.',
+      };
+    }
+
+    if (subtotal !== undefined && subtotal < CUPON_MINIMO_SUBTOTAL) {
+      return {
+        valido: false,
+        porcentaje: 0,
+        motivo: 'El cupón HORIZONTE10 aplica en compras desde $10.00 de subtotal.',
+      };
+    }
+
+    const previos = await this.pedidoRepo.count({
+      where: { compradorId, estadoPedido: Not('CANCELADO') },
+    });
+    if (previos > 0) {
+      return {
+        valido: false,
+        porcentaje: 0,
+        motivo: `El cupón ${CUPON_BIENVENIDA.codigo} solo aplica a tu primer pedido.`,
+      };
+    }
+
+    return {
+      valido: true,
+      porcentaje: CUPON_BIENVENIDA.porcentaje,
+    };
+  }
 
   /**
    * Crea los pedidos del carrito: uno por tienda, porque cada tienda factura por separado.
@@ -66,7 +128,6 @@ export class PedidosService {
         throw new ForbiddenException('Tu cuenta no está activa para hacer pedidos.');
       }
 
-      const descuentoPorcentaje = await this.validarCupon(manager, compradorId, dto.cupon);
       const productos = await this.bloquearProductosVisibles(manager, Array.from(cantidades.keys()));
 
       for (const [productoId, cantidad] of cantidades) {
@@ -77,14 +138,33 @@ export class PedidosService {
           );
         }
         if (producto.tipo === TipoItem.SERVICIO) {
-          throw new BadRequestException(`"${producto.nombre}" es un servicio: solicítalo desde su ficha.`);
+          throw new BadRequestException(
+            `"${producto.nombre}" es un servicio: solicítalo desde su ficha.`,
+          );
         }
-        if (producto.stock !== null && producto.stock !== undefined && producto.stock < cantidad) {
+        if (
+          producto.stock !== null &&
+          producto.stock !== undefined &&
+          producto.stock < cantidad
+        ) {
           throw new ConflictException(
             `Solo quedan ${producto.stock} de "${producto.nombre}". Ajusta la cantidad e inténtalo de nuevo.`,
           );
         }
       }
+
+      const subtotalCarrito = redondear(
+        productos.reduce(
+          (acc, p) => acc + redondear(p.precio * (cantidades.get(p.id) ?? 0)),
+          0,
+        ),
+      );
+      const descuentoPorcentaje = await this.validarCupon(
+        manager,
+        compradorId,
+        dto.cupon,
+        subtotalCarrito,
+      );
 
       // Se descuenta el stock; si llega a 0, el producto queda AGOTADO (sigue aprobado).
       for (const producto of productos) {
@@ -107,7 +187,10 @@ export class PedidosService {
         porTienda.set(p.tienda!.id, lista);
       }
 
+      const ahoraIso = new Date().toISOString();
+      const notaInicial = dto.notas?.trim() || undefined;
       const creados: Pedido[] = [];
+
       for (const [tiendaId, deTienda] of porTienda) {
         const lineas = deTienda.map((p) => {
           const cantidad = cantidades.get(p.id)!;
@@ -132,6 +215,15 @@ export class PedidosService {
         const montoIva = redondear(lineas.reduce((s, l) => s + l.valorIva, 0));
         const costoEnvio = subtotal >= ENVIO_GRATIS_DESDE ? 0 : COSTO_ENVIO;
 
+        const historialInicial: EventoHistorialPedido[] = [
+          {
+            estado: 'PENDIENTE',
+            fecha: ahoraIso,
+            actor: 'comprador',
+            ...(notaInicial ? { nota: notaInicial } : {}),
+          },
+        ];
+
         const pedido = await manager.save(
           manager.create(Pedido, {
             numeroPedido: await this.siguienteNumero(manager),
@@ -150,12 +242,13 @@ export class PedidosService {
             medioPago: dto.medioPago,
             estadoPedido: 'PENDIENTE',
             estadoPago: 'pendiente',
-            notas: dto.notas || null,
+            notas: notaInicial ?? null,
+            historialEstados: historialInicial,
           }),
         );
         for (const linea of lineas) linea.pedidoId = pedido.id;
         pedido.items = await manager.save(lineas);
-        pedido.tienda = deTienda[0].tienda!; // para mostrar el nombre de la tienda en el recibo
+        pedido.tienda = deTienda[0].tienda!;
         creados.push(pedido);
       }
 
@@ -184,8 +277,14 @@ export class PedidosService {
 
   /** El comprador solo puede cancelar mientras el vendedor no haya confirmado el pedido. */
   async cancelarComoComprador(compradorId: string, id: string, motivo?: string) {
-    return this.cancelar(id, { compradorId }, 'comprador', motivo || null, ['PENDIENTE'],
-      'El vendedor ya confirmó tu pedido: para cancelarlo, comunícate con la tienda.');
+    return this.cancelar(
+      id,
+      { compradorId },
+      'comprador',
+      motivo || null,
+      ['PENDIENTE'],
+      'El vendedor ya confirmó tu pedido: para cancelarlo, comunícate con la tienda.',
+    );
   }
 
   // ───────────────────────── Vendedor ─────────────────────────
@@ -201,9 +300,18 @@ export class PedidosService {
     return pedidos.map((p) => this.aVista(p));
   }
 
-  /** Avanza el pedido exactamente un paso; se envía el estado destino para evitar saltos por doble clic. */
+  /** Avanza el pedido exactamente un paso; exige evidencia al entregar y genera la liquidación de comisión. */
   async avanzar(usuarioId: string, id: string, dto: AvanzarPedidoDto) {
     const tienda = await this.tiendaDelVendedor(usuarioId);
+    const notaLimpia = dto.nota?.trim() || undefined;
+    const evidenciaLimpia = dto.evidenciaUrl?.trim() || undefined;
+
+    if (dto.estado === 'COMPLETADO' && !evidenciaLimpia) {
+      throw new BadRequestException(
+        'Debes adjuntar una foto de evidencia de entrega para marcar el pedido como entregado.',
+      );
+    }
+
     return this.dataSource.transaction(async (manager) => {
       const pedido = await manager.findOne(Pedido, {
         where: { id, tiendaId: tienda.id },
@@ -218,22 +326,111 @@ export class PedidosService {
             : `El pedido está ${pedido.estadoPedido.toLowerCase().replace('_', ' ')} y no puede pasar a ese estado.`,
         );
       }
+
+      const historialActual = this.historialBase(pedido);
+      historialActual.push({
+        estado: siguiente,
+        fecha: new Date().toISOString(),
+        actor: 'vendedor',
+        ...(notaLimpia ? { nota: notaLimpia } : {}),
+        ...(evidenciaLimpia ? { evidenciaUrl: evidenciaLimpia } : {}),
+      });
+
       pedido.estadoPedido = siguiente;
+      pedido.historialEstados = historialActual;
       // Sin pasarela de pagos: al entregar, el vendedor ya cobró (efectivo) o verificó la transferencia.
-      if (siguiente === 'COMPLETADO') pedido.estadoPago = 'pagado';
+      if (siguiente === 'COMPLETADO') {
+        pedido.estadoPago = 'pagado';
+      }
       await manager.save(pedido);
+
+      if (siguiente === 'COMPLETADO') {
+        await this.registrarLiquidacionComision(manager, pedido, tienda);
+      }
+
       pedido.items = await manager.find(DetallePedido, { where: { pedidoId: id } });
+      pedido.tienda = tienda;
       return this.aVista(pedido);
     });
   }
 
   async cancelarComoVendedor(usuarioId: string, id: string, motivo: string) {
     const tienda = await this.tiendaDelVendedor(usuarioId);
-    return this.cancelar(id, { tiendaId: tienda.id }, 'vendedor', motivo, CANCELABLE_POR_VENDEDOR,
-      'Un pedido entregado no se puede cancelar.');
+    return this.cancelar(
+      id,
+      { tiendaId: tienda.id },
+      'vendedor',
+      motivo,
+      CANCELABLE_POR_VENDEDOR,
+      'Un pedido entregado no se puede cancelar.',
+    );
   }
 
   // ───────────────────────── Internos ─────────────────────────
+
+  private historialBase(pedido: Pedido): EventoHistorialPedido[] {
+    if (Array.isArray(pedido.historialEstados) && pedido.historialEstados.length > 0) {
+      return [...pedido.historialEstados];
+    }
+    return [
+      {
+        estado: pedido.estadoPedido,
+        fecha: pedido.fechaCreacion.toISOString(),
+        actor: 'comprador',
+        ...(pedido.notas ? { nota: pedido.notas } : {}),
+      },
+    ];
+  }
+
+  /**
+   * Genera la liquidación de comisión de plataforma al completarse un pedido (idempotente por pedidoId).
+   */
+  private async registrarLiquidacionComision(
+    manager: EntityManager,
+    pedido: Pedido,
+    tienda: Tienda,
+  ): Promise<void> {
+    const existente = await manager.findOne(LiquidacionComision, {
+      where: { pedidoId: pedido.id },
+    });
+    if (existente) return;
+
+    const suscripcion = await manager.findOne(SuscripcionVendedor, {
+      where: { tiendaId: tienda.id, estado: 'activa' },
+      order: { fechaFin: 'DESC' },
+    });
+
+    const plan =
+      suscripcion && UUID_RE.test(suscripcion.planId)
+        ? await manager.findOne(PlanSuscripcion, { where: { id: suscripcion.planId } })
+        : null;
+
+    const porcentajeComision = redondear(
+      plan?.comisionPorcentaje ?? PORCENTAJE_COMISION_POR_DEFECTO,
+    );
+    const montoBrutoPedido = redondear(pedido.total);
+    const montoComision = redondear((montoBrutoPedido * porcentajeComision) / 100);
+    const montoNetoComercio = redondear(montoBrutoPedido - montoComision);
+    const emisorFacturaCliente: EmisorFacturaCliente = /^\d{13}$/.test(tienda.ruc ?? '')
+      ? 'COMERCIO'
+      : 'PLATAFORMA_TERCEROS';
+
+    const numeroFacturaPlataforma = await this.siguienteNumeroComision(manager);
+
+    await manager.save(
+      manager.create(LiquidacionComision, {
+        numeroFacturaPlataforma,
+        pedidoId: pedido.id,
+        tiendaId: tienda.id,
+        montoBrutoPedido,
+        porcentajeComision,
+        montoComision,
+        montoNetoComercio,
+        emisorFacturaCliente,
+        estadoLiquidacion: 'PENDIENTE',
+      }),
+    );
+  }
 
   private async cancelar(
     id: string,
@@ -255,10 +452,22 @@ export class PedidosService {
       if (!permitidos.includes(pedido.estadoPedido)) {
         throw new ConflictException(mensajeNoPermitido);
       }
+
+      const motivoLimpio = motivo?.trim() || null;
+      const historialActual = this.historialBase(pedido);
+      historialActual.push({
+        estado: 'CANCELADO',
+        fecha: new Date().toISOString(),
+        actor: por,
+        ...(motivoLimpio ? { nota: motivoLimpio } : {}),
+      });
+
       pedido.estadoPedido = 'CANCELADO';
       pedido.canceladoPor = por;
-      pedido.motivoCancelacion = motivo;
+      pedido.motivoCancelacion = motivoLimpio;
+      pedido.historialEstados = historialActual;
       await manager.save(pedido);
+
       const detalles = await manager.find(DetallePedido, { where: { pedidoId: id } });
       await reponerStock(manager, detalles);
       pedido.items = detalles;
@@ -277,7 +486,10 @@ export class PedidosService {
   }
 
   /** Productos visibles en el catálogo, bloqueados para descontar stock sin carreras. */
-  private async bloquearProductosVisibles(manager: EntityManager, ids: string[]): Promise<ProductoConTienda[]> {
+  private async bloquearProductosVisibles(
+    manager: EntityManager,
+    ids: string[],
+  ): Promise<ProductoConTienda[]> {
     const qb = manager
       .getRepository(ProductoEntity)
       .createQueryBuilder('p')
@@ -290,16 +502,28 @@ export class PedidosService {
   }
 
   /** Devuelve el porcentaje de descuento del cupón (0 sin cupón). */
-  private async validarCupon(manager: EntityManager, compradorId: string, cupon?: string): Promise<number> {
+  private async validarCupon(
+    manager: EntityManager,
+    compradorId: string,
+    cupon: string | undefined,
+    subtotalCarrito: number,
+  ): Promise<number> {
     if (!cupon) return 0;
     if (cupon !== CUPON_BIENVENIDA.codigo) {
       throw new BadRequestException('El cupón no es válido.');
+    }
+    if (subtotalCarrito < CUPON_MINIMO_SUBTOTAL) {
+      throw new BadRequestException(
+        'El cupón HORIZONTE10 aplica en compras desde $10.00 de subtotal.',
+      );
     }
     const previos = await manager.count(Pedido, {
       where: { compradorId, estadoPedido: Not('CANCELADO') },
     });
     if (previos > 0) {
-      throw new BadRequestException(`El cupón ${CUPON_BIENVENIDA.codigo} solo aplica a tu primer pedido.`);
+      throw new BadRequestException(
+        `El cupón ${CUPON_BIENVENIDA.codigo} solo aplica a tu primer pedido.`,
+      );
     }
     return CUPON_BIENVENIDA.porcentaje;
   }
@@ -309,6 +533,11 @@ export class PedidosService {
     return `PED-${String(n).padStart(6, '0')}`;
   }
 
+  private async siguienteNumeroComision(manager: EntityManager): Promise<string> {
+    const [{ n }] = await manager.query(`SELECT nextval('comisiones_numero_seq') AS n`);
+    return `COM-${String(n).padStart(6, '0')}`;
+  }
+
   /** Forma pública del pedido para el comprador y el vendedor. */
   private aVista(p: Pedido) {
     return {
@@ -316,7 +545,11 @@ export class PedidosService {
       numeroPedido: p.numeroPedido,
       tiendaId: p.tiendaId,
       tienda: p.tienda
-        ? { id: p.tienda.id, nombreComercial: p.tienda.nombreComercial, telefono: p.tienda.telefono }
+        ? {
+            id: p.tienda.id,
+            nombreComercial: p.tienda.nombreComercial,
+            telefono: p.tienda.telefono,
+          }
         : undefined,
       compradorId: p.compradorId,
       nombreCliente: p.nombreCliente,
@@ -335,6 +568,7 @@ export class PedidosService {
       notas: p.notas,
       motivoCancelacion: p.motivoCancelacion,
       canceladoPor: p.canceladoPor,
+      historialEstados: Array.isArray(p.historialEstados) ? p.historialEstados : [],
       fechaCreacion: p.fechaCreacion,
       fechaActualizacion: p.fechaActualizacion,
       items: (p.items ?? []).map((i) => ({
@@ -352,4 +586,3 @@ export class PedidosService {
     };
   }
 }
-

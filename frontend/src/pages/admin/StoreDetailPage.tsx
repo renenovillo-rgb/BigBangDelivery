@@ -165,6 +165,10 @@ export const StoreDetailPage = () => {
         motivo,
       );
       setTienda(updated);
+      if (estado === 'aprobado') {
+        const subsActualizadas = await adminService.getSuscripciones();
+        setSuscripciones(subsActualizadas);
+      }
       const aviso = avisoCatalogo(productosPublicados, estado === 'aprobado');
       setFeedback({
         type: 'success',
@@ -390,10 +394,26 @@ export const StoreDetailPage = () => {
                   </li>
                   <li className="flex items-center justify-between gap-2">
                     <span>Plan</span>
-                    <b className="truncate font-mono text-xs text-[#2F3A2F]">
+                    <b className="truncate text-xs text-[#2F3A2F]">
                       {storeSubscription.plan?.nombre ?? storeSubscription.planId}
                     </b>
                   </li>
+                  {storeSubscription.plan && (
+                    <>
+                      <li className="flex items-center justify-between gap-2">
+                        <span>Mensualidad</span>
+                        <b className="text-[#2F3A2F]">
+                          {money(storeSubscription.plan.precioMensual)} / mes
+                        </b>
+                      </li>
+                      <li className="flex items-center justify-between gap-2">
+                        <span>Comisión</span>
+                        <b className="text-[#2F3A2F]">
+                          {storeSubscription.plan.comisionPorcentaje}% por venta
+                        </b>
+                      </li>
+                    </>
+                  )}
                   <li className="flex items-center justify-between gap-2">
                     <span>Inicio</span>
                     <b className="text-[#2F3A2F]">{prettyStamp(storeSubscription.fechaInicio)}</b>

@@ -7,6 +7,8 @@ import { HistoriaProducto } from '../../entities/historia-producto.entity';
 import { Categoria } from '../../entities/categoria.entity';
 import { Pedido } from '../../entities/pedido.entity';
 import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity';
+import { PlanSuscripcion } from '../../entities/plan-suscripcion.entity';
+import { LiquidacionComision } from '../../entities/liquidacion-comision.entity';
 import { User } from '../users/entities/user.entity';
 import { ProductoEntity } from '../seller/entities/product.entity';
 import { AuditoriaAdmin } from '../../entities/auditoria-admin.entity';
@@ -19,6 +21,8 @@ import { AuditoriaAdmin } from '../../entities/auditoria-admin.entity';
       Categoria,
       Pedido,
       SuscripcionVendedor,
+      PlanSuscripcion,
+      LiquidacionComision,
       User,
       ProductoEntity,
       AuditoriaAdmin,

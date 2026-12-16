@@ -134,13 +134,19 @@ export const SubscriptionsPage = () => {
     for (const sub of suscripciones) {
       const existing = map.get(sub.planId) ?? {
         planId: sub.planId,
-        nombre: sub.plan?.nombre ?? `Plan ${sub.planId}`,
+        nombre: sub.plan?.nombre ?? sub.planId,
         precioMensual: sub.plan?.precioMensual,
         limiteProductos: sub.plan?.limiteProductos,
         comisionPorcentaje: sub.plan?.comisionPorcentaje,
         total: 0,
         activas: 0,
       };
+      if (sub.plan?.nombre) {
+        existing.nombre = sub.plan.nombre;
+        existing.precioMensual ??= sub.plan.precioMensual;
+        existing.limiteProductos ??= sub.plan.limiteProductos;
+        existing.comisionPorcentaje ??= sub.plan.comisionPorcentaje;
+      }
       existing.total += 1;
       if (normalizeEstado(sub.estado) === 'activa') {
         existing.activas += 1;
@@ -318,8 +324,12 @@ export const SubscriptionsPage = () => {
                         )}
                       </td>
                       <td className="py-3 pr-3 font-medium text-[#2F3A2F]">
-                        {sub.plan?.nombre ?? (
-                          <span className="font-mono text-xs text-[#6B7A6B]">{sub.planId}</span>
+                        {sub.plan?.nombre ? (
+                          <span>{sub.plan.nombre}</span>
+                        ) : (
+                          <span className="font-mono text-xs text-[#6B7A6B]">
+                            {sub.plan?.nombre ?? sub.planId}
+                          </span>
                         )}
                       </td>
                       <td className="py-3 pr-3">

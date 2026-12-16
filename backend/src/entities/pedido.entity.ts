@@ -20,6 +20,14 @@ export const MEDIOS_PAGO = ['transferencia', 'efectivo'] as const;
 export type MedioPago = (typeof MEDIOS_PAGO)[number];
 export type CanceladoPor = 'comprador' | 'vendedor' | 'admin';
 
+export interface EventoHistorialPedido {
+  estado: EstadoPedido;
+  fecha: string;
+  actor: 'comprador' | 'vendedor' | 'admin';
+  nota?: string;
+  evidenciaUrl?: string;
+}
+
 @Entity('pedidos')
 export class Pedido {
   @PrimaryGeneratedColumn('uuid')
@@ -99,6 +107,13 @@ export class Pedido {
 
   @Column({ name: 'cancelado_por', type: 'varchar', length: 20, nullable: true })
   canceladoPor: CanceladoPor | null;
+
+  @Column({
+    name: 'historial_estados',
+    type: 'jsonb',
+    default: () => "'[]'",
+  })
+  historialEstados: EventoHistorialPedido[];
 
   @OneToMany(() => DetallePedido, (detalle) => detalle.pedido)
   items?: DetallePedido[];

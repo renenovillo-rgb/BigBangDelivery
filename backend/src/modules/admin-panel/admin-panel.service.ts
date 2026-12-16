@@ -18,6 +18,8 @@ import { HistoriaProducto, type EstadoHistoria } from '../../entities/historia-p
 import { Categoria } from '../../entities/categoria.entity';
 import { Pedido } from '../../entities/pedido.entity';
 import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity';
+import { PlanSuscripcion } from '../../entities/plan-suscripcion.entity';
+import { LiquidacionComision } from '../../entities/liquidacion-comision.entity';
 import { User, type EstadoUsuario } from '../users/entities/user.entity';
 import { DetallePedido } from '../../entities/detalle-pedido.entity';
 import { reponerStock } from '../pedidos/inventario';
@@ -70,6 +72,9 @@ export class AdminPanelService {
     @InjectRepository(Categoria) private categoriaRepo: Repository<Categoria>,
     @InjectRepository(Pedido) private pedidoRepo: Repository<Pedido>,
     @InjectRepository(SuscripcionVendedor) private suscripcionRepo: Repository<SuscripcionVendedor>,
+    @InjectRepository(PlanSuscripcion) private planRepo: Repository<PlanSuscripcion>,
+    @InjectRepository(LiquidacionComision)
+    private comisionRepo: Repository<LiquidacionComision>,
     @InjectRepository(User) private userRepo: Repository<User>,
     @InjectRepository(AuditoriaAdmin) private auditoriaRepo: Repository<AuditoriaAdmin>,
     @InjectRepository(ProductoEntity) private productoRepo: Repository<ProductoEntity>,
@@ -195,6 +200,39 @@ export class AdminPanelService {
       }
 
       await manager.update(Tienda, id, { estado });
+
+      let suscripcionCreadaId: string | undefined;
+      if (estado === 'aprobado') {
+        const activa = await manager.findOne(SuscripcionVendedor, {
+          where: { tiendaId: id, estado: 'activa' },
+        });
+        if (!activa) {
+          const planBasico =
+            (await manager.findOne(PlanSuscripcion, {
+              where: { nombre: 'Básico', activo: true },
+            })) ??
+            (await manager.findOne(PlanSuscripcion, {
+              where: { activo: true },
+              order: { precioMensual: 'ASC' },
+            }));
+          if (planBasico) {
+            const inicio = new Date();
+            const dias = planBasico.duracionDias > 0 ? planBasico.duracionDias : 30;
+            const fin = new Date(inicio.getTime() + dias * 86_400_000);
+            const nuevaSuscripcion = await manager.save(
+              manager.create(SuscripcionVendedor, {
+                tiendaId: id,
+                planId: planBasico.id,
+                fechaInicio: inicio,
+                fechaFin: fin,
+                estado: 'activa',
+              }),
+            );
+            suscripcionCreadaId = nuevaSuscripcion.id;
+          }
+        }
+      }
+
       const publicados = await this.contarPublicadosDeTienda(manager, tienda.vendedorId);
       await this.auditar(
         adminId,
@@ -206,6 +244,7 @@ export class AdminPanelService {
             estadoAnterior: tienda.estado,
             estado,
             productosPublicados: publicados,
+            ...(suscripcionCreadaId ? { suscripcionAsignadaId: suscripcionCreadaId } : {}),
             ...(motivoLimpio ? { motivo: motivoLimpio } : {}),
           },
         },
@@ -417,6 +456,7 @@ export class AdminPanelService {
         'p.medioPago',
         'p.estadoPedido',
         'p.estadoPago',
+        'p.historialEstados',
         'p.fechaCreacion',
         'p.fechaActualizacion',
       ])
@@ -448,8 +488,18 @@ export class AdminPanelService {
 
       // No se marca 'reembolsado' sin reembolso real en la pasarela: se informa que está pendiente.
       const requiereReembolso = pedido.estadoPago === 'pagado';
+      const historialPrevio = Array.isArray(pedido.historialEstados)
+        ? [...pedido.historialEstados]
+        : [];
+      historialPrevio.push({
+        estado: 'CANCELADO',
+        fecha: new Date().toISOString(),
+        actor: 'admin',
+        nota: 'Cancelado desde el panel de administración.',
+      });
       pedido.estadoPedido = 'CANCELADO';
       pedido.canceladoPor = 'admin';
+      pedido.historialEstados = historialPrevio;
       await manager.save(pedido);
 
       const detalles = await manager.find(DetallePedido, { where: { pedidoId: id } });
@@ -611,6 +661,166 @@ export class AdminPanelService {
 
   async getSuscripciones(page = 1, limit = LIMITE_POR_DEFECTO) {
     const { skip, take } = this.paginacion(page, limit);
-    return this.suscripcionRepo.find({ relations: { tienda: true }, order: { id: 'ASC' }, skip, take });
+    const [suscripciones, planes] = await Promise.all([
+      this.suscripcionRepo.find({
+        relations: { tienda: true },
+        order: { id: 'ASC' },
+        skip,
+        take,
+      }),
+      this.planRepo.find(),
+    ]);
+    const planPorId = new Map(planes.map((pl) => [pl.id, pl]));
+    return suscripciones.map((sub) => ({
+      ...sub,
+      plan: planPorId.get(sub.planId),
+    }));
+  }
+
+  // ───────────────────────── Comisiones y Facturas ─────────────────────────
+
+  private formatearComision(item: LiquidacionComision) {
+    return {
+      id: item.id,
+      numeroFacturaPlataforma: item.numeroFacturaPlataforma,
+      pedidoId: item.pedidoId,
+      tiendaId: item.tiendaId,
+      montoBrutoPedido: item.montoBrutoPedido,
+      porcentajeComision: item.porcentajeComision,
+      montoComision: item.montoComision,
+      montoNetoComercio: item.montoNetoComercio,
+      emisorFacturaCliente: item.emisorFacturaCliente,
+      estadoLiquidacion: item.estadoLiquidacion,
+      fechaEmision: item.fechaEmision,
+      fechaLiquidacion: item.fechaLiquidacion,
+      tienda: item.tienda
+        ? {
+            id: item.tienda.id,
+            nombreComercial: item.tienda.nombreComercial,
+            ruc: item.tienda.ruc,
+            emailComercial: item.tienda.emailComercial,
+            telefono: item.tienda.telefono,
+            direccion: item.tienda.direccion,
+          }
+        : undefined,
+      pedido: item.pedido
+        ? {
+            id: item.pedido.id,
+            numeroPedido: item.pedido.numeroPedido,
+            subtotal: item.pedido.subtotal,
+            descuento: item.pedido.descuento,
+            montoIva: item.pedido.montoIva,
+            costoEnvio: item.pedido.costoEnvio,
+            total: item.pedido.total,
+            medioPago: item.pedido.medioPago,
+            estadoPedido: item.pedido.estadoPedido,
+            estadoPago: item.pedido.estadoPago,
+            fechaCreacion: item.pedido.fechaCreacion,
+          }
+        : undefined,
+    };
+  }
+
+  async getComisiones(page = 1, limit = 200) {
+    const { skip, take } = this.paginacion(page, limit);
+    const redondear = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+    const [items, rawTotals] = await Promise.all([
+      this.comisionRepo.find({
+        relations: { tienda: true, pedido: true },
+        order: { fechaEmision: 'DESC' },
+        skip,
+        take,
+      }),
+      this.comisionRepo
+        .createQueryBuilder('lc')
+        .select('COALESCE(SUM(lc.montoBrutoPedido), 0)', 'totalBruto')
+        .addSelect('COALESCE(SUM(lc.montoComision), 0)', 'totalComisiones')
+        .addSelect('COALESCE(SUM(lc.montoNetoComercio), 0)', 'totalNeto')
+        .addSelect(
+          `COALESCE(SUM(CASE WHEN lc.estadoLiquidacion = 'PENDIENTE' THEN lc.montoNetoComercio ELSE 0 END), 0)`,
+          'pendienteNeto',
+        )
+        .addSelect(
+          `COALESCE(SUM(CASE WHEN lc.estadoLiquidacion = 'LIQUIDADO' THEN lc.montoNetoComercio ELSE 0 END), 0)`,
+          'liquidadoNeto',
+        )
+        .addSelect('COUNT(*)', 'cantidadTotal')
+        .addSelect(
+          `COUNT(*) FILTER (WHERE lc.estadoLiquidacion = 'PENDIENTE')`,
+          'cantidadPendientes',
+        )
+        .addSelect(
+          `COUNT(*) FILTER (WHERE lc.estadoLiquidacion = 'LIQUIDADO')`,
+          'cantidadLiquidadas',
+        )
+        .getRawOne<{
+          totalBruto: string;
+          totalComisiones: string;
+          totalNeto: string;
+          pendienteNeto: string;
+          liquidadoNeto: string;
+          cantidadTotal: string;
+          cantidadPendientes: string;
+          cantidadLiquidadas: string;
+        }>(),
+    ]);
+
+    return {
+      resumen: {
+        totalBrutoVendido: redondear(Number(rawTotals?.totalBruto ?? 0)),
+        totalComisionesPlataforma: redondear(Number(rawTotals?.totalComisiones ?? 0)),
+        totalNetoComercios: redondear(Number(rawTotals?.totalNeto ?? 0)),
+        totalPendienteLiquidar: redondear(Number(rawTotals?.pendienteNeto ?? 0)),
+        totalLiquidado: redondear(Number(rawTotals?.liquidadoNeto ?? 0)),
+        cantidadLiquidaciones: Number(rawTotals?.cantidadTotal ?? 0),
+        cantidadPendientes: Number(rawTotals?.cantidadPendientes ?? 0),
+        cantidadLiquidadas: Number(rawTotals?.cantidadLiquidadas ?? 0),
+      },
+      items: items.map((item) => this.formatearComision(item)),
+    };
+  }
+
+  async liquidarComision(id: string, adminId: string) {
+    const actualizada = await this.dataSource.transaction(async (manager) => {
+      const comision = await manager.findOne(LiquidacionComision, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!comision) {
+        throw new NotFoundException(`Liquidación de comisión con ID ${id} no encontrada`);
+      }
+      if (comision.estadoLiquidacion === 'LIQUIDADO') {
+        throw new ConflictException('Esta liquidación ya fue marcada como liquidada.');
+      }
+
+      comision.estadoLiquidacion = 'LIQUIDADO';
+      comision.fechaLiquidacion = new Date();
+      await manager.save(comision);
+
+      await this.auditar(
+        adminId,
+        {
+          accion: 'COMISION_LIQUIDADA',
+          entidad: 'comision',
+          entidadId: id,
+          detalle: {
+            numeroFacturaPlataforma: comision.numeroFacturaPlataforma,
+            pedidoId: comision.pedidoId,
+            tiendaId: comision.tiendaId,
+            montoComision: comision.montoComision,
+            montoNetoComercio: comision.montoNetoComercio,
+          },
+        },
+        manager,
+      );
+
+      return manager.findOneOrFail(LiquidacionComision, {
+        where: { id },
+        relations: { tienda: true, pedido: true },
+      });
+    });
+
+    return this.formatearComision(actualizada);
   }
 }

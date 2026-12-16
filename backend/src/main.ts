@@ -4,6 +4,7 @@ import * as path from 'path';
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 
@@ -14,7 +15,10 @@ async function bootstrap() {
     );
   }
 
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  // Permite recibir la foto comprimida de evidencia de entrega (máx. 400 KB en Base64)
+  app.useBodyParser('json', { limit: '1mb' });
 
   app.setGlobalPrefix('api');
 

@@ -1,15 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { PerfilVendedor, Pedido, Producto, SolicitudActualizacionPerfil, SolicitudHistoriaProducto, Tienda } from '../../types';
+import type {
+  EventoHistorialPedido,
+  PerfilVendedor,
+  Pedido,
+  PlanSuscripcion,
+  Producto,
+  SolicitudActualizacionPerfil,
+  SolicitudHistoriaProducto,
+  SuscripcionVendedor,
+  Tienda,
+} from '../../types';
 import { INITIAL_PROFILE, INITIAL_SETTINGS } from './sellerData';
 import type { ProductForm, SellerSettings } from './sellerData';
 import { SellerContext } from './sellerContext';
 import type { ChangeField, EstadoCuentaVendedor, SellerContextValue } from './sellerContext';
 import { usePlatform } from '../../platform/platformContext';
 import type { ProfileRequest, PublicProfileChanges } from '../../platform/platformData';
-import { NEXT_ORDER_STEP, stamp } from '../../components/utils';
+import { NEXT_ORDER_STEP, dateKey, stamp } from '../../components/utils';
 import { sellerApi } from './services/sellerApi';
-import type { CategoriaApi, ConfigurarTiendaPayload } from './services/sellerApi';
+import type {
+  CategoriaApi,
+  ConfigurarTiendaPayload,
+} from './services/sellerApi';
 import { extractNestErrorMessage } from '../utils/nestError';
 import { useAuth } from '../../context/AuthContext';
 import { useLocation } from 'react-router-dom';
@@ -71,6 +84,12 @@ const ESTADOS_EN_CATALOGO: Producto['estado'][] = ['PUBLICADO', 'AGOTADO', 'DESA
 const pedidoParaVista = (p: Pedido): Pedido => ({ ...p, fechaCreacion: stamp(new Date(p.fechaCreacion)) });
 const pedidosParaVista = (lista: Pedido[]) => lista.map(pedidoParaVista);
 
+const suscripcionParaVista = (s: SuscripcionVendedor): SuscripcionVendedor => ({
+  ...s,
+  fechaInicio: dateKey(new Date(s.fechaInicio)),
+  fechaFin: dateKey(new Date(s.fechaFin)),
+});
+
 export const SellerProvider = ({ children }: { children: ReactNode }) => {
   const platform = usePlatform();
   const { notify, setProducts, setOrders, setStories, setFiscalRequests, setProfileRequests } = platform;
@@ -91,6 +110,8 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     tokenVendedor ? 'cargando' : 'demo',
   );
   const [miTienda, setMiTienda] = useState<Tienda | null>(null);
+  const [apiPlan, setApiPlan] = useState<PlanSuscripcion | null>(null);
+  const [apiSubscription, setApiSubscription] = useState<SuscripcionVendedor | null>(null);
   const [categoriasApi, setCategoriasApi] = useState<CategoriaApi[] | null>(null);
   const [apiOrders, setApiOrders] = useState<Pedido[] | null>(null);
 
@@ -122,6 +143,8 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     setApiProducts(null);
     setApiStories(null);
     setMiTienda(null);
+    setApiPlan(null);
+    setApiSubscription(null);
     setCategoriasApi(null);
     setApiOrders(null);
   }
@@ -151,6 +174,8 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
         if (cancelled) return;
         setCategoriasApi(categorias);
         setMiTienda(mi.tienda);
+        setApiPlan(mi.plan ?? null);
+        setApiSubscription(mi.suscripcion ? suscripcionParaVista(mi.suscripcion) : null);
         if (!mi.configurada) {
           setCuenta('sin-tienda');
           return;
@@ -176,7 +201,30 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
 
   // Vista del vendedor (prioriza datos reales del backend cuando están cargados)
   const vendor = platform.vendors.find((v) => v.id === SELLER_ID)!;
-  const plan = platform.plans.find((p) => p.id === vendor.planId) ?? platform.plans[0];
+  const fallbackPlan = platform.plans.find((p) => p.id === vendor.planId) ?? platform.plans[0];
+  const esLista = cuenta === 'lista';
+  const plan: PlanSuscripcion = esLista && apiPlan ? apiPlan : fallbackPlan;
+  const subscription: SuscripcionVendedor =
+    esLista && apiSubscription
+      ? apiSubscription
+      : esLista
+        ? {
+            id: 'sin-suscripcion',
+            tiendaId: miTienda?.id ?? STORE_ID,
+            planId: plan.id,
+            fechaInicio: dateKey(new Date()),
+            fechaFin: dateKey(new Date()),
+            estado: 'vencida',
+          }
+        : {
+            id: 'SUB-001',
+            tiendaId: STORE_ID,
+            planId: fallbackPlan.id,
+            fechaInicio: vendor.fechaRegistro,
+            fechaFin: vendor.suscripcionFin,
+            estado: 'activa',
+          };
+  const tieneSuscripcionReal = esLista ? apiSubscription !== null : true;
   const profile: PerfilVendedor = apiProfile ?? {
     ...INITIAL_PROFILE,
     nombreCompleto: vendor.nombreCompleto,
@@ -201,7 +249,11 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, ...patch, fechaActualizacion: stamp(new Date()) } : o)));
 
   /** Ejecuta una acción del vendedor sobre un pedido en el backend y aplica el resultado. */
-  const accionPedido = async (id: string, accion: () => Promise<Pedido>, mensaje: string) => {
+  const accionPedido = async (
+    id: string,
+    accion: () => Promise<Pedido>,
+    mensaje: string,
+  ): Promise<boolean> => {
     try {
       const actualizado = await accion();
       setApiOrders((prev) => prev?.map((o) => (o.id === id ? pedidoParaVista(actualizado) : o)) ?? prev);
@@ -210,8 +262,10 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
         setApiProducts((await sellerApi.getProductos()).map(paraVista));
       }
       notify(mensaje);
+      return true;
     } catch (err) {
       notify(extractNestErrorMessage(err), 'error');
+      return false;
     }
   };
 
@@ -229,7 +283,8 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
   const value: SellerContextValue = {
     profile,
     plan,
-    subscription: { id: 'SUB-001', tiendaId: STORE_ID, planId: plan.id, fechaInicio: vendor.fechaRegistro, fechaFin: vendor.suscripcionFin, estado: 'activa' },
+    subscription,
+    tieneSuscripcionReal,
     settings,
     storeOpen,
     products,
@@ -250,6 +305,8 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
       try {
         const mi = await sellerApi.configurarTienda(datos);
         setMiTienda(mi.tienda);
+        setApiPlan(mi.plan ?? null);
+        setApiSubscription(mi.suscripcion ? suscripcionParaVista(mi.suscripcion) : null);
         const { perfilRes, productosRes, historiasRes, pedidosRes } = await cargarDatosVendedor();
         setApiProfile(perfilRes);
         setApiProducts(productosRes.map(paraVista));
@@ -274,41 +331,86 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
 
     updateSettings: (patch: Partial<SellerSettings>) => setSettings((s) => ({ ...s, ...patch })),
 
-    confirmOrder: (id) => {
+    confirmOrder: (id, opciones) => {
       const order = orders.find((o) => o.id === id);
       if (!order || order.estadoPedido !== 'PENDIENTE') return undefined;
-      if (usarApi()) return accionPedido(id, () => sellerApi.avanzarPedido(id, 'CONFIRMADO'), `Pedido ${order.numeroPedido} aceptado.`);
+      if (usarApi()) {
+        return accionPedido(
+          id,
+          () => sellerApi.avanzarPedido(id, 'CONFIRMADO', opciones),
+          `Pedido ${order.numeroPedido} aceptado.`,
+        );
+      }
       const last = Math.max(0, ...orders.map((o) => Number(o.numeroFactura?.split('-')[2]) || 0));
       const numeroFactura = `${profile.establecimiento}-${profile.puntoEmision}-${String(last + 1).padStart(9, '0')}`;
-      patchOrder(id, { estadoPedido: 'CONFIRMADO', numeroFactura });
+      const prevHist: EventoHistorialPedido[] = order.historialEstados ?? [];
+      patchOrder(id, {
+        estadoPedido: 'CONFIRMADO',
+        numeroFactura,
+        historialEstados: [
+          ...prevHist,
+          {
+            estado: 'CONFIRMADO',
+            fecha: new Date().toISOString(),
+            actor: 'vendedor',
+            ...(opciones?.nota ? { nota: opciones.nota } : {}),
+          },
+        ],
+      });
       moveStock(order, -1);
       notify(`Pedido ${order.numeroPedido} aceptado. Factura ${numeroFactura} emitida.`);
       return numeroFactura;
     },
 
-    advanceOrder: (id) => {
+    advanceOrder: (id, opciones) => {
       const order = orders.find((o) => o.id === id);
       const step = order && NEXT_ORDER_STEP[order.estadoPedido];
-      if (!order || !step) return;
+      if (!order || !step) return false;
       if (usarApi()) {
         return accionPedido(
           id,
-          () => sellerApi.avanzarPedido(id, step.next as 'EN_PREPARACION' | 'LISTO' | 'COMPLETADO'),
-          step.next === 'COMPLETADO' ? `Pedido ${order.numeroPedido} entregado.` : `Pedido ${order.numeroPedido}: ${step.label.toLowerCase()}.`,
+          () =>
+            sellerApi.avanzarPedido(
+              id,
+              step.next as 'EN_PREPARACION' | 'LISTO' | 'COMPLETADO',
+              opciones,
+            ),
+          step.next === 'COMPLETADO'
+            ? `Pedido ${order.numeroPedido} entregado.`
+            : `Pedido ${order.numeroPedido}: ${step.label.toLowerCase()}.`,
         );
       }
+      const prevHist: EventoHistorialPedido[] = order.historialEstados ?? [];
       patchOrder(id, {
         estadoPedido: step.next,
         ...(step.next === 'COMPLETADO' ? { estadoPago: 'pagado' as const } : {}),
+        historialEstados: [
+          ...prevHist,
+          {
+            estado: step.next,
+            fecha: new Date().toISOString(),
+            actor: 'vendedor',
+            ...(opciones?.nota ? { nota: opciones.nota } : {}),
+            ...(opciones?.evidenciaUrl ? { evidenciaUrl: opciones.evidenciaUrl } : {}),
+          },
+        ],
       });
-      notify(step.next === 'COMPLETADO' ? `Pedido ${order.numeroPedido} entregado.` : `Pedido ${order.numeroPedido}: ${step.label.toLowerCase()}.`);
+      notify(
+        step.next === 'COMPLETADO'
+          ? `Pedido ${order.numeroPedido} entregado.`
+          : `Pedido ${order.numeroPedido}: ${step.label.toLowerCase()}.`,
+      );
+      return true;
     },
 
     cancelOrder: (id, motivo) => {
       const order = orders.find((o) => o.id === id);
       if (!order || order.estadoPedido === 'COMPLETADO' || order.estadoPedido === 'CANCELADO') return;
       // Con la API el backend devuelve el stock al inventario.
-      if (usarApi()) return accionPedido(id, () => sellerApi.cancelarPedido(id, motivo), `Pedido ${order.numeroPedido} cancelado.`);
+      if (usarApi()) {
+        void accionPedido(id, () => sellerApi.cancelarPedido(id, motivo), `Pedido ${order.numeroPedido} cancelado.`);
+        return;
+      }
       if (order.numeroFactura) moveStock(order, 1);
       patchOrder(id, { estadoPedido: 'CANCELADO', motivoCancelacion: motivo });
       notify(`Pedido ${order.numeroPedido} cancelado.`);

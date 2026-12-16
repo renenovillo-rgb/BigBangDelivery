@@ -37,7 +37,7 @@ export const RequireAdminRoute = ({ children }: { children: ReactNode }) => {
           una cuenta autorizada para continuar.
         </p>
         <div className="mt-6 flex justify-center">
-          <LinkButton to="/comprador" variant="primary" size="md">
+          <LinkButton to="/catalogo" variant="primary" size="md">
             Volver a la tienda
           </LinkButton>
         </div>

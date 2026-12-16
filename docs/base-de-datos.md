@@ -4,7 +4,7 @@ Guía de cómo está organizada la base de datos, qué guarda cada tabla, qué p
 
 - **Motor:** PostgreSQL 16, con TypeORM desde el backend NestJS.
 - **Fuente de verdad del esquema:** las migraciones en `backend/src/database/migrations`. Las entidades (`*.entity.ts`) describen el mismo esquema en código.
-- **Última revisión:** 15 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin`, `ModeracionProductos` y `PedidosComprador`.
+- **Última revisión:** 15 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin`, `ModeracionProductos`, `PedidosComprador` y `TrazabilidadYComisiones`.
 
 > **Regla del equipo:** cada pull request que agregue una migración debe actualizar también este documento (tabla, diagrama y, si aplica, la sección de problemas conocidos).
 
@@ -46,7 +46,7 @@ Todos los comandos se ejecutan dentro de `backend/`. Las credenciales se leen de
 | Usuarios | `admin@bigban.com` (administrador), `vendedor@bigban.com` (vendedor), `comprador@bigban.com` (comprador). Contraseña: `SEED_PASSWORD` del `.env` o una aleatoria que se muestra una sola vez. |
 | Categorías | Frutas, Verduras |
 | Plan | Básico (10 USD, 30 días, 10 productos, 5 % de comisión) |
-| Vendedor | Perfil de vendedor y tienda aprobada "Mi Tienda" para `vendedor@bigban.com` |
+| Vendedor | Perfil de vendedor, tienda aprobada "Mi Tienda" y suscripción activa al plan "Básico" por 30 días para `vendedor@bigban.com` |
 | Productos | Manzana, Pera y Plátano, publicados, IVA 0 % |
 
 El seed no se ejecuta con `NODE_ENV=production`.
@@ -76,9 +76,11 @@ erDiagram
 
     tiendas ||--o{ pedidos : "recibe"
     tiendas ||--o{ suscripciones_vendedores : "contrata"
+    tiendas ||--o{ liquidaciones_comision : "liquida"
     planes_suscripcion |o..o{ suscripciones_vendedores : "plan_id (sin FK)"
 
     pedidos ||--o{ detalle_pedidos : "contiene"
+    pedidos ||--o| liquidaciones_comision : "genera al entregarse"
     productos |o--o{ detalle_pedidos : "productoId (SET NULL)"
     pedidos |o..o| facturas_sri : "pedido_id (sin FK)"
 
@@ -110,8 +112,9 @@ tiendas.vendedor_id → usuarios.id
 | `solicitudes_actualizacion_perfil` | `SolicitudPerfilEntity` (`modules/seller/entities`) | Vendedor (`POST /vendedor/perfil/solicitud-cambio`) | Vendedor |
 | `pedidos` | `Pedido` (`entities/pedido.entity.ts`) | Comprador (`POST /comprador/pedidos`, cancelar), vendedor (`/vendedor/pedidos`: avanzar estado, cancelar), admin (cancelar) | Comprador (sus pedidos), vendedor (los de su tienda), panel admin |
 | `detalle_pedidos` | `DetallePedido` (`entities/detalle-pedido.entity.ts`) | Comprador, al crear el pedido | Comprador, vendedor, admin; al cancelar, para devolver stock |
-| `planes_suscripcion` | `PlanSuscripcion` | Seed | Nadie desde la API |
-| `suscripciones_vendedores` | `SuscripcionVendedor` | Nadie | Panel admin |
+| `planes_suscripcion` | `PlanSuscripcion` | Seed | Vendedor (`GET /vendedor/tienda`), panel admin (suscripciones y comisiones), pedidos |
+| `suscripciones_vendedores` | `SuscripcionVendedor` | Seed, panel admin (al aprobar tienda) | Vendedor (`GET /vendedor/tienda`), panel admin, pedidos (cálculo de comisión) |
+| `liquidaciones_comision` | `LiquidacionComision` (`entities/liquidacion-comision.entity.ts`) | Pedidos (automático al pasar a `COMPLETADO`), panel admin (`PATCH /admin/commissions/:id/liquidate`) | Panel admin (`GET /admin/commissions`) |
 | `facturas_sri` | `FacturaSriEntity` (`modules/seller/sri/entities`) | SRI (`POST /sri/facturas/emitir-prueba`) | SRI (`GET /sri/facturas`) |
 | `servicios` | `Servicio` (`entities/servicio.entity.ts`) | Nadie | Nadie |
 | `auditoria_admin` | `AuditoriaAdmin` (`entities/auditoria-admin.entity.ts`) | Panel admin (cada acción) | Panel admin (`GET /admin/audit`) |
@@ -247,6 +250,20 @@ Una compra de un comprador **a una sola tienda**. Si el carrito trae productos d
 | `estadoPedido` | enum, ver [flujo del pedido](#pedido). La columna está en camelCase. |
 | `estadoPago` | enum `pendiente`, `pagado`, `rechazado`, `reembolsado`. Pasa a `pagado` cuando el vendedor marca el pedido como `COMPLETADO` (cobro contra entrega o transferencia verificada por la tienda). |
 | `motivo_cancelacion`, `cancelado_por` | Se llenan al cancelar. `cancelado_por`: `comprador`, `vendedor` o `admin`. |
+| `historial_estados` | `jsonb` (`[]` por defecto). Guarda cada transición `{ estado, fecha, actor, nota?, evidenciaUrl? }`. Para pasar a `COMPLETADO` exige `evidenciaUrl` (foto de entrega). |
+
+#### `liquidaciones_comision`
+Registro interno de la comisión facturada por la plataforma al comercio cuando un pedido pasa a `COMPLETADO` (uno a uno con `pedidos`, idempotente por `pedido_id`).
+
+| Columna | Notas |
+|---|---|
+| `numero_factura_plataforma` | Único, legible: `COM-` + secuencia `comisiones_numero_seq` (`COM-000001`). |
+| `pedido_id` | FK única a `pedidos` con `RESTRICT`. |
+| `tienda_id` | FK a `tiendas` con `RESTRICT`. |
+| `monto_bruto_pedido`, `porcentaje_comision`, `monto_comision`, `monto_neto_comercio` | `numeric(10,2)` (y `numeric(5,2)` para el porcentaje). El porcentaje sale del `PlanSuscripcion` activo de la tienda o `10.00` por defecto. |
+| `emisor_factura_cliente` | enum `COMERCIO` (tienda con RUC de 13 dígitos) o `PLATAFORMA_TERCEROS`. |
+| `estado_liquidacion` | enum `PENDIENTE` o `LIQUIDADO` (cuando administración concilia el pago con el comercio). |
+| `fecha_emision`, `fecha_liquidacion` | `timestamptz`. |
 
 #### `detalle_pedidos`
 Las líneas de un pedido. Se borran junto con su pedido (`CASCADE`).
@@ -265,11 +282,13 @@ Con `tarifa_iva` y `valor_iva` por línea se puede armar la factura del SRI de u
 | Endpoint | Rol | Qué hace |
 |---|---|---|
 | `POST /comprador/pedidos` | comprador | Crea los pedidos del carrito (`items`, `facturacion`, `medioPago`, `cupon`, `notas`). Valida que cada producto siga visible en el catálogo y tenga stock, y descuenta el stock. |
-| `GET /comprador/pedidos`, `GET /comprador/pedidos/:id` | comprador | Solo sus pedidos. |
+| `GET /comprador/pedidos/validar-cupon` | comprador | Valida `HORIZONTE10` (subtotal mínimo \$10,00 y primer pedido no cancelado del usuario). |
+| `GET /comprador/pedidos`, `GET /comprador/pedidos/:id` | comprador | Solo sus pedidos (incluye `historialEstados`). |
 | `PATCH /comprador/pedidos/:id/cancelar` | comprador | Solo si sigue `PENDIENTE`. Devuelve el stock. |
-| `GET /vendedor/pedidos?estado=` | vendedor | Pedidos de su tienda. |
-| `PATCH /vendedor/pedidos/:id/estado` | vendedor | Avanza **un** paso (`{ estado }` debe ser el siguiente; si no, 409). |
+| `GET /vendedor/pedidos?estado=` | vendedor | Pedidos de su tienda (incluye `historialEstados`). |
+| `PATCH /vendedor/pedidos/:id/estado` | vendedor | Avanza **un** paso (`{ estado, nota?, evidenciaUrl? }`). Pasar a `COMPLETADO` exige `evidenciaUrl` y genera la fila en `liquidaciones_comision`. |
 | `PATCH /vendedor/pedidos/:id/cancelar` | vendedor | Desde `PENDIENTE` hasta `LISTO`, con `motivo` obligatorio. Devuelve el stock. |
+| `GET /admin/commissions`, `PATCH /admin/commissions/:id/liquidate` | administrador | Consulta liquidaciones de comisiones consolidadas y marca liquidaciones como `LIQUIDADO` (auditado en `auditoria_admin`). |
 
 ### 4.6 Facturación electrónica (SRI)
 
@@ -415,7 +434,7 @@ La regla **no cambia** el estado guardado del producto: al reactivar una tienda 
 - Las columnas `numeric` llegan de PostgreSQL como texto. Las entidades usan un transformer (`common/transformers/numeric.transformer.ts`) para devolver números. Si agregan una columna de dinero, úsenlo.
 - Usen `numeric(10,2)` para dinero (algunas columnas antiguas no tienen escala: problema P7).
 - **Pedidos.** Por línea: `subtotal = precio × cantidad`; el descuento del cupón se reparte por línea; `valor_iva = (subtotal − descuento) × tarifa_iva / 100`. Cada valor se redondea a 2 decimales por línea, y el pedido suma las líneas. El envío cuesta $2,50 por tienda y es gratis desde $20 de subtotal; no lleva IVA.
-- **Cupón de bienvenida** `HORIZONTE10`: 10 % sobre el subtotal, solo si el comprador no tiene pedidos anteriores sin cancelar. Está escrito en `pedidos.service.ts`; no hay tabla de cupones.
+- **Cupón de bienvenida** `HORIZONTE10`: 10 % sobre el subtotal, aplicable únicamente en compras desde **\$10,00 de subtotal** y solo si el comprador no tiene pedidos anteriores sin cancelar. Está escrito en `pedidos.service.ts`; no hay tabla de cupones.
 
 ### 6.3 Stock
 

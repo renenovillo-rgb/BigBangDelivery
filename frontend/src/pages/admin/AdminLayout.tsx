@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Store,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -39,6 +40,7 @@ const SECTION_TITLES: Record<string, string> = {
   users: 'Usuarios',
   categories: 'Categorías',
   subscriptions: 'Suscripciones',
+  commissions: 'Comisiones y Facturas',
   stories: 'Historias',
 };
 
@@ -136,6 +138,7 @@ export const AdminLayout = () => {
         items: [
           { to: '/admin/categories', label: 'Categorías', icon: Layers },
           { to: '/admin/subscriptions', label: 'Suscripciones', icon: CreditCard },
+          { to: '/admin/commissions', label: 'Comisiones y Facturas', icon: Wallet },
         ],
       },
     ],
@@ -238,14 +241,14 @@ export const AdminLayout = () => {
 
         <div className="space-y-1 border-t border-[#2F3A2F]/10 p-4">
           <Link
-            to="/comprador"
+            to="/catalogo"
             onClick={closeOnMobile}
             className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-sm font-semibold text-[#2F3A2F] transition hover:bg-[#D9E7D6]/60"
           >
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#D9E7D6] text-[#4A6B4E]">
               <Store className="h-4 w-4" />
             </span>
-            Ver como comprador
+            Ver catálogo
           </Link>
           <button
             type="button"

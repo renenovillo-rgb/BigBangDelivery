@@ -7,6 +7,8 @@ import { RespuestaAutenticacion} from './interfaces/auth.interface';
 
 /** Ventana de 15 minutos para frenar ataques de fuerza bruta sobre credenciales. */
 const VENTANA_AUTH_MS = 15 * 60_000;
+/** En producción se mantiene estricto (5); en desarrollo se permite alternar cuentas de prueba (50). */
+const LIMITE_LOGIN = process.env.NODE_ENV === 'production' ? 5 : 50;
 
 @Controller('auth')
 export class AuthController {
@@ -18,7 +20,7 @@ export class AuthController {
     return this.authService.registrar(dto);
   }
 
-  @Throttle({ default: { limit: 5, ttl: VENTANA_AUTH_MS } })
+  @Throttle({ default: { limit: LIMITE_LOGIN, ttl: VENTANA_AUTH_MS } })
   @HttpCode(HttpStatus.OK)
   @Post('login')
   async login(@Body() dto: LoginDto): Promise<RespuestaAutenticacion> {

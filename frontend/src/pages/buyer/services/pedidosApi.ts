@@ -1,5 +1,5 @@
 import { extractNestErrorMessage } from '../../utils/nestError';
-import type { EstadoPedido, EstadoPago } from '../../../types';
+import type { EstadoPedido, EstadoPago, EventoHistorialPedido } from '../../../types';
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:3000/api';
 
@@ -48,8 +48,15 @@ export interface PedidoApi {
   notas: string | null;
   motivoCancelacion: string | null;
   canceladoPor: 'comprador' | 'vendedor' | 'admin' | null;
+  historialEstados?: EventoHistorialPedido[];
   fechaCreacion: string;
   items: LineaPedidoApi[];
+}
+
+export interface ValidacionCuponApi {
+  valido: boolean;
+  porcentaje: number;
+  motivo?: string;
 }
 
 async function request<T>(token: string, path: string, init?: RequestInit): Promise<T> {
@@ -75,6 +82,13 @@ export const pedidosApi = {
     request<{ pedidos: PedidoApi[] }>(token, '/comprador/pedidos', { method: 'POST', body: JSON.stringify(payload) }),
 
   listar: (token: string) => request<PedidoApi[]>(token, '/comprador/pedidos'),
+
+  /** Valida si el cupón aplica al subtotal actual y al historial del comprador. */
+  validarCupon: (token: string, codigo: string, subtotal: number) =>
+    request<ValidacionCuponApi>(
+      token,
+      `/comprador/pedidos/validar-cupon?codigo=${encodeURIComponent(codigo.trim().toUpperCase())}&subtotal=${encodeURIComponent(String(subtotal))}`,
+    ),
 
   /** Solo mientras el vendedor no lo haya confirmado. */
   cancelar: (token: string, id: string, motivo?: string) =>

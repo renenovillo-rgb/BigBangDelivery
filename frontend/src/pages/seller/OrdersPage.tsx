@@ -1,12 +1,42 @@
 import { useState } from 'react';
+import type { ChangeEvent } from 'react';
 import {
-  AlertTriangle, ArrowRight, Ban, Check, FileText, MapPin, Phone, Receipt, Search, Truck, X,
+  AlertTriangle,
+  ArrowRight,
+  Ban,
+  Camera,
+  Check,
+  Clock,
+  FileText,
+  Loader2,
+  MapPin,
+  Phone,
+  Receipt,
+  Search,
+  Truck,
+  Upload,
+  X,
 } from 'lucide-react';
 import type { EstadoPedido, Pedido } from '../../types';
 import { useSeller } from './sellerContext';
-import { Button, Card, Chip, EmptyState, Field, Modal, PageHeading, Pill } from '../../components/ui';
 import {
-  NEXT_ORDER_STEP, ORDER_STATUS, ORDER_STEPS, PAYMENT_LABEL, inputCls, money, prettyStamp,
+  Button,
+  Card,
+  Chip,
+  EmptyState,
+  Field,
+  Modal,
+  PageHeading,
+  Pill,
+} from '../../components/ui';
+import {
+  NEXT_ORDER_STEP,
+  ORDER_STATUS,
+  ORDER_STEPS,
+  PAYMENT_LABEL,
+  inputCls,
+  money,
+  prettyStamp,
 } from '../../components/utils';
 
 type Filter = 'TODOS' | 'NUEVOS' | 'EN_CURSO' | 'LISTOS' | 'ENTREGADOS' | 'CANCELADOS';
@@ -27,6 +57,86 @@ const CANCEL_REASONS = [
   'No pude contactar al cliente',
 ];
 
+const MAX_EVIDENCE_DIMENSION = 800;
+const JPEG_QUALITY_PRIMARY = 0.7;
+const JPEG_QUALITY_FALLBACK = 0.5;
+const MAX_EVIDENCE_BYTES = 390 * 1024; // Margen seguro bajo 400 KB
+
+function estimateBase64Bytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) return dataUrl.length;
+  const b64 = dataUrl.slice(commaIdx + 1);
+  return Math.floor((b64.length * 3) / 4);
+}
+
+/** Redimensiona y comprime una imagen en <canvas> a máx. 800px / JPEG calidad 0.7 (< 400 KB). */
+async function compressEvidenceImage(file: File): Promise<{ dataUrl: string; sizeKb: number }> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Selecciona un archivo de imagen válido (JPG, PNG o WebP).');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
+      element.src = objectUrl;
+    });
+
+    let width = img.naturalWidth || img.width;
+    let height = img.naturalHeight || img.height;
+    if (width > MAX_EVIDENCE_DIMENSION || height > MAX_EVIDENCE_DIMENSION) {
+      if (width >= height) {
+        height = Math.max(1, Math.round((height * MAX_EVIDENCE_DIMENSION) / width));
+        width = MAX_EVIDENCE_DIMENSION;
+      } else {
+        width = Math.max(1, Math.round((width * MAX_EVIDENCE_DIMENSION) / height));
+        height = MAX_EVIDENCE_DIMENSION;
+      }
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('No se pudo preparar el lienzo para comprimir la foto.');
+    }
+
+    // Fondo blanco para imágenes PNG con transparencia al convertir a JPEG
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    let dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY_PRIMARY);
+    let bytes = estimateBase64Bytes(dataUrl);
+    if (bytes > MAX_EVIDENCE_BYTES) {
+      dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY_FALLBACK);
+      bytes = estimateBase64Bytes(dataUrl);
+    }
+    if (bytes > 400 * 1024) {
+      throw new Error('La imagen sigue superando 400 KB tras comprimir. Prueba con otra foto.');
+    }
+
+    return { dataUrl, sizeKb: Math.max(1, Math.round(bytes / 1024)) };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+const formatIsoDateTime = (iso: string): string => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('es-EC', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+};
+
 const summary = (o: Pedido) => o.items.map((i) => `${i.cantidad}× ${i.nombreProducto}`).join(', ');
 
 /* Barra de progreso del pedido: Recibido → Confirmado → Preparación → Listo → Entregado */
@@ -38,12 +148,30 @@ const OrderProgress = ({ status }: { status: EstadoPedido }) => {
       {ORDER_STEPS.map((s, i) => (
         <li key={s.id} className="flex flex-1 items-center last:flex-none">
           <div className="flex flex-col items-center gap-1">
-            <span className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold ${i <= current ? 'bg-[#4F6F52] text-[#F7F3E8]' : 'bg-white text-[#2F3A2F]/40 ring-1 ring-black/10'}`}>
+            <span
+              className={`flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold ${
+                i <= current
+                  ? 'bg-[#4F6F52] text-[#F7F3E8]'
+                  : 'bg-white text-[#2F3A2F]/40 ring-1 ring-black/10'
+              }`}
+            >
               {i < current ? <Check className="h-4 w-4" /> : i + 1}
             </span>
-            <span className={`text-[10px] font-semibold ${i <= current ? 'text-[#4F6F52]' : 'text-[#2F3A2F]/40'}`}>{s.label}</span>
+            <span
+              className={`text-[10px] font-semibold ${
+                i <= current ? 'text-[#4F6F52]' : 'text-[#2F3A2F]/40'
+              }`}
+            >
+              {s.label}
+            </span>
           </div>
-          {i < ORDER_STEPS.length - 1 && <div className={`mx-1 mb-4 h-1 flex-1 rounded-full ${i < current ? 'bg-[#4F6F52]' : 'bg-[#2F3A2F]/10'}`} />}
+          {i < ORDER_STEPS.length - 1 && (
+            <div
+              className={`mx-1 mb-4 h-1 flex-1 rounded-full ${
+                i < current ? 'bg-[#4F6F52]' : 'bg-[#2F3A2F]/10'
+              }`}
+            />
+          )}
         </li>
       ))}
     </ol>
@@ -52,20 +180,35 @@ const OrderProgress = ({ status }: { status: EstadoPedido }) => {
 
 const TotalsBox = ({ order }: { order: Pedido }) => (
   <div className="space-y-1.5 rounded-2xl bg-white p-4 text-sm ring-1 ring-black/5">
-    <div className="flex justify-between text-[#2F3A2F]/70"><span>Subtotal</span><span>{money(order.subtotal)}</span></div>
-    <div className="flex justify-between text-[#2F3A2F]/70"><span>IVA (15%)</span><span>{money(order.montoIva)}</span></div>
-    {order.costoEnvio > 0 && <div className="flex justify-between text-[#2F3A2F]/70"><span>Envío</span><span>{money(order.costoEnvio)}</span></div>}
-    {order.descuento > 0 && <div className="flex justify-between text-[#4F6F52]"><span>Descuento</span><span>-{money(order.descuento)}</span></div>}
+    <div className="flex justify-between text-[#2F3A2F]/70">
+      <span>Subtotal</span>
+      <span>{money(order.subtotal)}</span>
+    </div>
+    <div className="flex justify-between text-[#2F3A2F]/70">
+      <span>IVA</span>
+      <span>{money(order.montoIva)}</span>
+    </div>
+    {order.costoEnvio > 0 && (
+      <div className="flex justify-between text-[#2F3A2F]/70">
+        <span>Envío</span>
+        <span>{money(order.costoEnvio)}</span>
+      </div>
+    )}
+    {order.descuento > 0 && (
+      <div className="flex justify-between text-[#4F6F52]">
+        <span>Descuento</span>
+        <span>-{money(order.descuento)}</span>
+      </div>
+    )}
     <div className="flex justify-between border-t border-[#2F3A2F]/10 pt-2 text-base font-extrabold text-[#2F3A2F]">
-      <span>Total</span><span>{money(order.total)}</span>
+      <span>Total</span>
+      <span>{money(order.total)}</span>
     </div>
   </div>
 );
 
 export const SellerOrdersPage = () => {
   const { orders, products, confirmOrder, advanceOrder, cancelOrder, cuenta } = useSeller();
-  // Pedidos reales: el stock se reservó al crear el pedido y la factura electrónica aún no se
-  // emite desde aquí (pendiente de integrar con el módulo SRI).
   const real = cuenta === 'lista';
   const acceptLabel = real ? 'Aceptar pedido' : 'Aceptar y facturar';
 
@@ -73,6 +216,17 @@ export const SellerOrdersPage = () => {
   const [query, setQuery] = useState('');
   const [detailId, setDetailId] = useState<string | null>(null);
   const [invoiceId, setInvoiceId] = useState<string | null>(null);
+  const [invoiceNote, setInvoiceNote] = useState('');
+
+  // Modal de avance de estado con nota operativa y foto de evidencia al entregar
+  const [advancingId, setAdvancingId] = useState<string | null>(null);
+  const [advanceNote, setAdvanceNote] = useState('');
+  const [evidenceDataUrl, setEvidenceDataUrl] = useState<string>('');
+  const [evidenceSizeKb, setEvidenceSizeKb] = useState<number | null>(null);
+  const [compressingPhoto, setCompressingPhoto] = useState(false);
+  const [advanceError, setAdvanceError] = useState<string | null>(null);
+  const [submittingAdvance, setSubmittingAdvance] = useState(false);
+
   const [cancelId, setCancelId] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [reasonError, setReasonError] = useState(false);
@@ -80,9 +234,11 @@ export const SellerOrdersPage = () => {
   const byId = (id: string | null) => orders.find((o) => o.id === id);
   const detail = byId(detailId);
   const invoice = byId(invoiceId);
+  const advancing = byId(advancingId);
   const cancelling = byId(cancelId);
 
-  const countFor = (f: (typeof FILTERS)[number]) => (f.id === 'TODOS' ? orders.length : orders.filter((o) => f.match.includes(o.estadoPedido)).length);
+  const countFor = (f: (typeof FILTERS)[number]) =>
+    f.id === 'TODOS' ? orders.length : orders.filter((o) => f.match.includes(o.estadoPedido)).length;
   const active = FILTERS.find((f) => f.id === filter)!;
   const q = query.trim().toLowerCase();
   const list = orders
@@ -90,40 +246,138 @@ export const SellerOrdersPage = () => {
     .filter((o) => !q || `${o.numeroPedido} ${o.nombreCliente}`.toLowerCase().includes(q))
     .sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion));
 
-  // Verifica si el inventario alcanza para aceptar el pedido
   const shortages = (o: Pedido) =>
-    real ? [] : o.items.filter((i) => {
-      const p = products.find((x) => x.id === i.productoId);
-      return p?.stock !== undefined && p.stock < i.cantidad;
-    });
+    real
+      ? []
+      : o.items.filter((i) => {
+          const p = products.find((x) => x.id === i.productoId);
+          return p?.stock !== undefined && p.stock < i.cantidad;
+        });
 
-  const openCancel = (id: string) => { setDetailId(null); setCancelId(id); setReason(''); setReasonError(false); };
-  const openInvoice = (id: string) => { setDetailId(null); setInvoiceId(id); };
+  const openCancel = (id: string) => {
+    setDetailId(null);
+    setCancelId(id);
+    setReason('');
+    setReasonError(false);
+  };
+
+  const openInvoice = (id: string) => {
+    setDetailId(null);
+    setInvoiceNote('');
+    setInvoiceId(id);
+  };
+
+  const openAdvance = (id: string) => {
+    setDetailId(null);
+    setAdvancingId(id);
+    setAdvanceNote('');
+    setEvidenceDataUrl('');
+    setEvidenceSizeKb(null);
+    setAdvanceError(null);
+  };
+
+  const closeAdvance = () => {
+    if (submittingAdvance) return;
+    setAdvancingId(null);
+    setAdvanceError(null);
+  };
+
   const closeCancel = () => setCancelId(null);
 
+  const handlePhotoChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAdvanceError(null);
+    setCompressingPhoto(true);
+    try {
+      const { dataUrl, sizeKb } = await compressEvidenceImage(file);
+      setEvidenceDataUrl(dataUrl);
+      setEvidenceSizeKb(sizeKb);
+    } catch (err) {
+      setEvidenceDataUrl('');
+      setEvidenceSizeKb(null);
+      setAdvanceError(
+        err instanceof Error ? err.message : 'No se pudo procesar la fotografía de entrega.',
+      );
+    } finally {
+      setCompressingPhoto(false);
+      e.target.value = '';
+    }
+  };
+
   const submitCancel = () => {
-    if (!reason.trim()) { setReasonError(true); return; }
-    if (cancelling) cancelOrder(cancelling.id, reason.trim());
+    if (!reason.trim()) {
+      setReasonError(true);
+      return;
+    }
+    if (cancelling) void cancelOrder(cancelling.id, reason.trim());
     closeCancel();
   };
 
-  const submitInvoice = () => {
-    if (invoice) confirmOrder(invoice.id);
-    setInvoiceId(null);
+  const submitInvoice = async () => {
+    if (!invoice) return;
+    setSubmittingAdvance(true);
+    try {
+      await confirmOrder(invoice.id, {
+        ...(invoiceNote.trim() ? { nota: invoiceNote.trim() } : {}),
+      });
+      setInvoiceId(null);
+    } finally {
+      setSubmittingAdvance(false);
+    }
   };
 
-  const canCancel = (o: Pedido) => ['CONFIRMADO', 'EN_PREPARACION', 'LISTO'].includes(o.estadoPedido);
+  const submitAdvance = async () => {
+    if (!advancing) return;
+    const nextStep = NEXT_ORDER_STEP[advancing.estadoPedido];
+    if (!nextStep) return;
+
+    const requiresEvidence = nextStep.next === 'COMPLETADO';
+    if (requiresEvidence && !evidenceDataUrl) {
+      setAdvanceError(
+        'Debes adjuntar una foto de evidencia de entrega antes de marcar el pedido como entregado.',
+      );
+      return;
+    }
+
+    setAdvanceError(null);
+    setSubmittingAdvance(true);
+    try {
+      const ok = await advanceOrder(advancing.id, {
+        ...(advanceNote.trim() ? { nota: advanceNote.trim() } : {}),
+        ...(requiresEvidence ? { evidenciaUrl: evidenceDataUrl } : {}),
+      });
+      if (ok !== false) {
+        setAdvancingId(null);
+      }
+    } finally {
+      setSubmittingAdvance(false);
+    }
+  };
+
+  const canCancel = (o: Pedido) =>
+    ['CONFIRMADO', 'EN_PREPARACION', 'LISTO'].includes(o.estadoPedido);
+
+  const advancingStep = advancing ? NEXT_ORDER_STEP[advancing.estadoPedido] : undefined;
+  const requiresPhoto = advancingStep?.next === 'COMPLETADO';
 
   return (
     <div className="space-y-5">
       <PageHeading
         title="Pedidos"
-        subtitle="Acepta las solicitudes, prepáralas y confírmalas al entregarlas."
+        subtitle="Acepta las solicitudes, registra notas operativas y adjunta evidencia fotográfica al entregar."
       />
 
       <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0 sm:pb-0">
         {FILTERS.map((f) => (
-          <Chip key={f.id} active={filter === f.id} onClick={() => setFilter(f.id)} count={countFor(f)}>{f.label}</Chip>
+          <Chip
+            key={f.id}
+            active={filter === f.id}
+            onClick={() => setFilter(f.id)}
+            count={countFor(f)}
+          >
+            {f.label}
+          </Chip>
         ))}
       </div>
 
@@ -136,7 +390,11 @@ export const SellerOrdersPage = () => {
           aria-label="Buscar pedidos"
           className={inputCls}
         />
-        {query && <button onClick={() => setQuery('')} aria-label="Limpiar búsqueda"><X className="h-4 w-4 text-[#2F3A2F]/50" /></button>}
+        {query && (
+          <button onClick={() => setQuery('')} aria-label="Limpiar búsqueda">
+            <X className="h-4 w-4 text-[#2F3A2F]/50" />
+          </button>
+        )}
       </div>
 
       {list.length ? (
@@ -152,11 +410,21 @@ export const SellerOrdersPage = () => {
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <span className="font-mono text-sm font-bold text-[#4F6F52]">#{o.numeroPedido}</span>
-                      <span className="text-xs text-[#2F3A2F]/50">{prettyStamp(o.fechaCreacion)}</span>
-                      {o.estadoPago === 'pagado'
-                        ? <Pill tone="green" className="!py-0.5 !text-[11px]">Pagado</Pill>
-                        : <Pill tone="amber" className="!py-0.5 !text-[11px]">Cobrar {PAYMENT_LABEL[o.medioPago]?.toLowerCase() ?? ''}</Pill>}
+                      <span className="font-mono text-sm font-bold text-[#4F6F52]">
+                        #{o.numeroPedido}
+                      </span>
+                      <span className="text-xs text-[#2F3A2F]/50">
+                        {prettyStamp(o.fechaCreacion)}
+                      </span>
+                      {o.estadoPago === 'pagado' ? (
+                        <Pill tone="green" className="!py-0.5 !text-[11px]">
+                          Pagado
+                        </Pill>
+                      ) : (
+                        <Pill tone="amber" className="!py-0.5 !text-[11px]">
+                          Cobrar {PAYMENT_LABEL[o.medioPago]?.toLowerCase() ?? ''}
+                        </Pill>
+                      )}
                     </div>
                     <p className="mt-1 text-sm font-semibold text-[#2F3A2F]">{o.nombreCliente}</p>
                     <p className="truncate text-sm text-[#2F3A2F]/65">{summary(o)}</p>
@@ -168,14 +436,25 @@ export const SellerOrdersPage = () => {
                 </div>
 
                 <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-[#2F3A2F]/10 pt-3">
-                  <Button variant="ghost" size="sm" onClick={() => setDetailId(o.id)}>Ver detalle</Button>
+                  <Button variant="ghost" size="sm" onClick={() => setDetailId(o.id)}>
+                    Ver detalle
+                  </Button>
                   {o.estadoPedido === 'PENDIENTE' && (
                     <>
-                      <Button variant="danger" size="sm" onClick={() => openCancel(o.id)}>Declinar</Button>
-                      <Button size="sm" onClick={() => openInvoice(o.id)}>{acceptLabel} <ArrowRight className="h-4 w-4" /></Button>
+                      <Button variant="danger" size="sm" onClick={() => openCancel(o.id)}>
+                        Declinar
+                      </Button>
+                      <Button size="sm" onClick={() => openInvoice(o.id)}>
+                        {acceptLabel} <ArrowRight className="h-4 w-4" />
+                      </Button>
                     </>
                   )}
-                  {step && <Button size="sm" onClick={() => advanceOrder(o.id)}>{step.label} <ArrowRight className="h-4 w-4" /></Button>}
+                  {step && (
+                    <Button size="sm" onClick={() => openAdvance(o.id)}>
+                      {step.next === 'COMPLETADO' && <Camera className="h-4 w-4" />}
+                      {step.label} <ArrowRight className="h-4 w-4" />
+                    </Button>
+                  )}
                 </div>
               </Card>
             );
@@ -185,7 +464,11 @@ export const SellerOrdersPage = () => {
         <EmptyState
           icon={Receipt}
           title={q ? 'No encontramos pedidos' : 'No hay pedidos en esta vista'}
-          text={q ? `Nada coincide con “${query}”.` : 'Cuando recibas pedidos con este estado aparecerán aquí.'}
+          text={
+            q
+              ? `Nada coincide con “${query}”.`
+              : 'Cuando recibas pedidos con este estado aparecerán aquí.'
+          }
         />
       )}
 
@@ -196,28 +479,44 @@ export const SellerOrdersPage = () => {
           onClose={() => setDetailId(null)}
           title={`Pedido #${detail.numeroPedido}`}
           subtitle={`${prettyStamp(detail.fechaCreacion)} · ${PAYMENT_LABEL[detail.medioPago] ?? 'Otro medio de pago'}`}
-          footer={(
+          footer={
             <>
               {detail.estadoPedido === 'PENDIENTE' && (
                 <>
-                  <Button variant="danger" onClick={() => openCancel(detail.id)}>Declinar</Button>
+                  <Button variant="danger" onClick={() => openCancel(detail.id)}>
+                    Declinar
+                  </Button>
                   <Button onClick={() => openInvoice(detail.id)}>{acceptLabel}</Button>
                 </>
               )}
-              {canCancel(detail) && <Button variant="danger" onClick={() => openCancel(detail.id)}><Ban className="h-4 w-4" /> Cancelar pedido</Button>}
+              {canCancel(detail) && (
+                <Button variant="danger" onClick={() => openCancel(detail.id)}>
+                  <Ban className="h-4 w-4" /> Cancelar pedido
+                </Button>
+              )}
               {NEXT_ORDER_STEP[detail.estadoPedido] && (
-                <Button onClick={() => advanceOrder(detail.id)}>{NEXT_ORDER_STEP[detail.estadoPedido]!.label}</Button>
+                <Button onClick={() => openAdvance(detail.id)}>
+                  {NEXT_ORDER_STEP[detail.estadoPedido]!.label}
+                </Button>
               )}
               {(detail.estadoPedido === 'COMPLETADO' || detail.estadoPedido === 'CANCELADO') && (
-                <Button variant="secondary" onClick={() => setDetailId(null)}>Cerrar</Button>
+                <Button variant="secondary" onClick={() => setDetailId(null)}>
+                  Cerrar
+                </Button>
               )}
             </>
-          )}
+          }
         >
           <div className="space-y-4 pb-2">
             <div className="flex flex-wrap items-center gap-2">
-              <Pill tone={ORDER_STATUS[detail.estadoPedido].tone}>{ORDER_STATUS[detail.estadoPedido].label}</Pill>
-              {detail.numeroFactura && <Pill tone="gray" icon={FileText}>Factura {detail.numeroFactura}</Pill>}
+              <Pill tone={ORDER_STATUS[detail.estadoPedido].tone}>
+                {ORDER_STATUS[detail.estadoPedido].label}
+              </Pill>
+              {detail.numeroFactura && (
+                <Pill tone="gray" icon={FileText}>
+                  Factura {detail.numeroFactura}
+                </Pill>
+              )}
             </div>
 
             <OrderProgress status={detail.estadoPedido} />
@@ -230,10 +529,22 @@ export const SellerOrdersPage = () => {
 
             <div className="space-y-2.5 rounded-2xl bg-white p-4 text-sm ring-1 ring-black/5">
               <p className="font-bold text-[#2F3A2F]">{detail.nombreCliente}</p>
-              <p className="flex items-center gap-2 text-[#2F3A2F]/70"><FileText className="h-4 w-4 text-[#86A789]" /> {detail.identificacionCliente}</p>
-              <p className="flex items-start gap-2 text-[#2F3A2F]/70"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#86A789]" /> {detail.direccionEntrega}</p>
-              {detail.notas && <p className="rounded-xl bg-[#F8EBC2]/60 px-3 py-2 text-[13px] text-[#6B5410]"><b>Nota del comprador:</b> {detail.notas}</p>}
-              <a href={`tel:${detail.telefonoCliente}`} className="inline-flex items-center gap-2 font-semibold text-[#4F6F52]">
+              <p className="flex items-center gap-2 text-[#2F3A2F]/70">
+                <FileText className="h-4 w-4 text-[#86A789]" /> {detail.identificacionCliente}
+              </p>
+              <p className="flex items-start gap-2 text-[#2F3A2F]/70">
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#86A789]" />{' '}
+                {detail.direccionEntrega}
+              </p>
+              {detail.notas && (
+                <p className="rounded-xl bg-[#F8EBC2]/60 px-3 py-2 text-[13px] text-[#6B5410]">
+                  <b>Nota del comprador:</b> {detail.notas}
+                </p>
+              )}
+              <a
+                href={`tel:${detail.telefonoCliente}`}
+                className="inline-flex items-center gap-2 font-semibold text-[#4F6F52]"
+              >
                 <Phone className="h-4 w-4" /> {detail.telefonoCliente}
               </a>
             </div>
@@ -241,47 +552,115 @@ export const SellerOrdersPage = () => {
             <div className="overflow-hidden rounded-2xl bg-white ring-1 ring-black/5">
               <ul className="divide-y divide-[#2F3A2F]/10">
                 {detail.items.map((i) => (
-                  <li key={i.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
-                    <span className="min-w-0 text-[#2F3A2F]"><b>{i.cantidad}×</b> {i.nombreProducto}</span>
-                    <span className="shrink-0 font-semibold text-[#2F3A2F]">{money(i.subtotal)}</span>
+                  <li
+                    key={i.id}
+                    className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
+                  >
+                    <span className="min-w-0 text-[#2F3A2F]">
+                      <b>{i.cantidad}×</b> {i.nombreProducto}
+                    </span>
+                    <span className="shrink-0 font-semibold text-[#2F3A2F]">
+                      {money(i.subtotal)}
+                    </span>
                   </li>
                 ))}
               </ul>
             </div>
 
             <TotalsBox order={detail} />
+
+            {detail.historialEstados && detail.historialEstados.length > 0 && (
+              <div className="rounded-2xl bg-white p-4 ring-1 ring-black/5">
+                <p className="mb-2.5 text-xs font-bold uppercase tracking-wide text-[#6B7A6B]">
+                  Bitácora de trazabilidad
+                </p>
+                <ol className="space-y-2.5">
+                  {detail.historialEstados.map((ev, idx) => (
+                    <li
+                      key={`${ev.estado}-${ev.fecha}-${idx}`}
+                      className="flex items-start justify-between gap-3 border-b border-[#2F3A2F]/5 pb-2 text-xs last:border-0 last:pb-0"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-[#2F3A2F]">
+                          {ORDER_STATUS[ev.estado].label}{' '}
+                          <span className="font-normal text-[#6B7A6B]">
+                            · {formatIsoDateTime(ev.fecha)}
+                          </span>
+                        </p>
+                        {ev.nota && <p className="mt-0.5 italic text-[#2F3A2F]/70">“{ev.nota}”</p>}
+                      </div>
+                      {ev.evidenciaUrl && (
+                        <img
+                          src={ev.evidenciaUrl}
+                          alt="Evidencia de entrega"
+                          className="h-12 w-12 shrink-0 rounded-xl object-cover ring-1 ring-black/10"
+                        />
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
           </div>
         </Modal>
       )}
 
-      {/* Vista previa de facturación */}
+      {/* Modal para aceptar pedido (PENDIENTE → CONFIRMADO) */}
       {invoice && (
         <Modal
           wide
-          onClose={() => setInvoiceId(null)}
+          onClose={() => {
+            if (!submittingAdvance) setInvoiceId(null);
+          }}
           title={real ? 'Aceptar pedido' : 'Aceptar pedido y emitir factura'}
-          subtitle={real ? 'Verifica el pedido y los datos del cliente antes de aceptarlo.' : 'Verifica los datos del cliente antes de emitir la factura electrónica (SRI).'}
-          footer={(
+          subtitle={
+            real
+              ? 'Verifica el pedido y envía una nota opcional al comprador al confirmar.'
+              : 'Verifica los datos del cliente antes de emitir la factura electrónica (SRI).'
+          }
+          footer={
             <>
-              <Button variant="secondary" onClick={() => setInvoiceId(null)}>Volver</Button>
-              <Button onClick={submitInvoice} disabled={shortages(invoice).length > 0}>{real ? 'Aceptar pedido' : 'Confirmar y generar factura'}</Button>
+              <Button
+                variant="secondary"
+                disabled={submittingAdvance}
+                onClick={() => setInvoiceId(null)}
+              >
+                Volver
+              </Button>
+              <Button
+                onClick={() => void submitInvoice()}
+                disabled={submittingAdvance || shortages(invoice).length > 0}
+              >
+                {submittingAdvance && <Loader2 className="h-4 w-4 animate-spin" />}
+                {real ? 'Aceptar pedido' : 'Confirmar y generar factura'}
+              </Button>
             </>
-          )}
+          }
         >
           <div className="space-y-4 pb-2">
             {shortages(invoice).length > 0 && (
               <div className="flex items-start gap-3 rounded-2xl bg-[#F2D9D0]/70 p-3.5 text-sm text-[#7A3322]">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <p>
-                  No tienes stock suficiente de {shortages(invoice).map((i) => `“${i.nombreProducto}”`).join(', ')}. Actualiza tu inventario o declina el pedido.
+                  No tienes stock suficiente de{' '}
+                  {shortages(invoice)
+                    .map((i) => `“${i.nombreProducto}”`)
+                    .join(', ')}
+                  . Actualiza tu inventario o declina el pedido.
                 </p>
               </div>
             )}
 
             <div className="space-y-1 rounded-2xl bg-white p-4 text-sm ring-1 ring-black/5">
-              <p className="text-xs font-bold uppercase tracking-wide text-[#6B7A6B]">Datos del cliente</p>
-              <p><b>{invoice.nombreCliente}</b></p>
-              <p className="text-[#2F3A2F]/70">{invoice.identificacionCliente} · {invoice.telefonoCliente}</p>
+              <p className="text-xs font-bold uppercase tracking-wide text-[#6B7A6B]">
+                Datos del cliente
+              </p>
+              <p>
+                <b>{invoice.nombreCliente}</b>
+              </p>
+              <p className="text-[#2F3A2F]/70">
+                {invoice.identificacionCliente} · {invoice.telefonoCliente}
+              </p>
               <p className="text-[#2F3A2F]/70">{invoice.direccionEntrega}</p>
             </div>
 
@@ -309,12 +688,164 @@ export const SellerOrdersPage = () => {
             </div>
 
             <TotalsBox order={invoice} />
+
+            <Field
+              label="Nota operativa para el comprador (opcional)"
+              hint="El comprador la verá en la línea de tiempo de Mis compras."
+            >
+              <textarea
+                rows={2}
+                maxLength={500}
+                value={invoiceNote}
+                onChange={(e) => setInvoiceNote(e.target.value)}
+                placeholder="Ej: Pedido recibido, empezaremos a alistarlo enseguida…"
+                className={`${inputCls} resize-none`}
+              />
+            </Field>
+
             <p className="flex items-center gap-2 text-xs text-[#2F3A2F]/55">
               <Truck className="h-4 w-4" />
               {real
-                ? 'El stock ya quedó reservado cuando el comprador hizo el pedido. Al aceptarlo pasa a “Confirmado” y el comprador ya no puede cancelarlo.'
+                ? 'El stock ya quedó reservado cuando el comprador hizo el pedido. Al aceptarlo pasa a “Confirmado”.'
                 : 'Al confirmar, el stock se descuenta y el pedido pasa a “Confirmado”.'}
             </p>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modal de confirmación de avance de estado y evidencia fotográfica al entregar */}
+      {advancing && advancingStep && (
+        <Modal
+          onClose={closeAdvance}
+          title={`${advancingStep.label} · #${advancing.numeroPedido}`}
+          subtitle={
+            requiresPhoto
+              ? 'Adjunta la foto de respaldo de la entrega para completar el pedido y registrar el cobro.'
+              : `El pedido de ${advancing.nombreCliente} pasará a “${ORDER_STATUS[advancingStep.next].label}”.`
+          }
+          footer={
+            <>
+              <Button variant="secondary" disabled={submittingAdvance} onClick={closeAdvance}>
+                Cancelar
+              </Button>
+              <Button
+                disabled={
+                  submittingAdvance || compressingPhoto || (requiresPhoto && !evidenceDataUrl)
+                }
+                onClick={() => void submitAdvance()}
+              >
+                {submittingAdvance ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : requiresPhoto ? (
+                  <Camera className="h-4 w-4" />
+                ) : (
+                  <Check className="h-4 w-4" />
+                )}
+                {submittingAdvance ? 'Guardando…' : advancingStep.label}
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-4 pb-2">
+            <div className="flex items-center justify-between rounded-2xl bg-white p-3.5 text-sm ring-1 ring-black/5">
+              <div className="min-w-0">
+                <p className="truncate font-bold text-[#2F3A2F]">{advancing.nombreCliente}</p>
+                <p className="truncate text-xs text-[#2F3A2F]/60">{advancing.direccionEntrega}</p>
+              </div>
+              <div className="shrink-0 text-right">
+                <span className="block font-extrabold text-[#4F6F52]">
+                  {money(advancing.total)}
+                </span>
+                <span className="text-[11px] text-[#6B7A6B]">
+                  {PAYMENT_LABEL[advancing.medioPago] ?? advancing.medioPago}
+                </span>
+              </div>
+            </div>
+
+            {requiresPhoto && (
+              <div className="space-y-2.5">
+                <span className="block text-xs font-semibold uppercase tracking-wide text-[#6B7A6B]">
+                  Foto de evidencia de entrega (obligatoria)
+                </span>
+
+                <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#4F6F52]/35 bg-white p-5 text-center transition hover:border-[#4F6F52] hover:bg-[#DCE8D2]/25">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => void handlePhotoChange(e)}
+                    className="sr-only"
+                  />
+                  {compressingPhoto ? (
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[#4F6F52]">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                      Comprimiendo fotografía…
+                    </div>
+                  ) : evidenceDataUrl ? (
+                    <div className="w-full space-y-2">
+                      <img
+                        src={evidenceDataUrl}
+                        alt="Vista previa de evidencia de entrega"
+                        className="mx-auto max-h-48 rounded-xl object-contain shadow-sm ring-1 ring-black/10"
+                      />
+                      <p className="text-xs font-semibold text-[#4F6F52]">
+                        Foto lista ({evidenceSizeKb} KB comprimida) · Haz clic para reemplazarla
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#DCE8D2] text-[#4F6F52]">
+                        <Upload className="h-5 w-5" />
+                      </span>
+                      <span className="text-sm font-bold text-[#2F3A2F]">
+                        Subir foto del paquete entregado
+                      </span>
+                      <span className="text-xs text-[#2F3A2F]/55">
+                        JPG, PNG o WebP · Se optimiza automáticamente (máx. 800 px)
+                      </span>
+                    </>
+                  )}
+                </label>
+              </div>
+            )}
+
+            <Field
+              label={
+                requiresPhoto
+                  ? 'Observación de recepción (opcional)'
+                  : 'Nota operativa para el comprador (opcional)'
+              }
+              hint="Quedará registrada con fecha y hora en el seguimiento del pedido."
+            >
+              <textarea
+                rows={3}
+                maxLength={500}
+                value={advanceNote}
+                onChange={(e) => setAdvanceNote(e.target.value)}
+                placeholder={
+                  requiresPhoto
+                    ? 'Ej: Entregado en manos de María Elena en recepción.'
+                    : 'Ej: Seleccionando productos frescos del lote de hoy…'
+                }
+                className={`${inputCls} resize-none`}
+              />
+            </Field>
+
+            {advanceError && (
+              <p
+                role="alert"
+                className="rounded-2xl bg-[#F2D9D0] px-4 py-3 text-xs font-semibold text-[#9A3F2A]"
+              >
+                {advanceError}
+              </p>
+            )}
+
+            {requiresPhoto && (
+              <p className="flex items-center gap-2 rounded-2xl bg-[#DCE8D2]/60 px-3.5 py-2.5 text-xs text-[#3E5C41]">
+                <Clock className="h-4 w-4 shrink-0" />
+                Al confirmar la entrega, el pedido queda pagado y se registra la liquidación de
+                comisión de la plataforma.
+              </p>
+            )}
           </div>
         </Modal>
       )}
@@ -323,23 +854,38 @@ export const SellerOrdersPage = () => {
       {cancelling && (
         <Modal
           onClose={closeCancel}
-          title={cancelling.estadoPedido === 'PENDIENTE' ? `Declinar pedido #${cancelling.numeroPedido}` : `Cancelar pedido #${cancelling.numeroPedido}`}
+          title={
+            cancelling.estadoPedido === 'PENDIENTE'
+              ? `Declinar pedido #${cancelling.numeroPedido}`
+              : `Cancelar pedido #${cancelling.numeroPedido}`
+          }
           subtitle="El comprador verá el motivo que indiques."
-          footer={(
+          footer={
             <>
-              <Button variant="secondary" onClick={closeCancel}>Volver</Button>
-              <Button variant="danger" onClick={submitCancel}>Confirmar</Button>
+              <Button variant="secondary" onClick={closeCancel}>
+                Volver
+              </Button>
+              <Button variant="danger" onClick={submitCancel}>
+                Confirmar
+              </Button>
             </>
-          )}
+          }
         >
           <div className="space-y-3 pb-2">
             <div className="flex flex-wrap gap-2">
               {CANCEL_REASONS.map((r) => (
                 <button
                   key={r}
-                  onClick={() => { setReason(r); setReasonError(false); }}
+                  onClick={() => {
+                    setReason(r);
+                    setReasonError(false);
+                  }}
                   aria-pressed={reason === r}
-                  className={`rounded-full px-3.5 py-1.5 text-[13px] font-semibold transition ${reason === r ? 'bg-[#4F6F52] text-[#F7F3E8]' : 'bg-[#DCE8D2]/60 text-[#3E5C41] hover:bg-[#DCE8D2]'}`}
+                  className={`rounded-full px-3.5 py-1.5 text-[13px] font-semibold transition ${
+                    reason === r
+                      ? 'bg-[#4F6F52] text-[#F7F3E8]'
+                      : 'bg-[#DCE8D2]/60 text-[#3E5C41] hover:bg-[#DCE8D2]'
+                  }`}
                 >
                   {r}
                 </button>
@@ -349,17 +895,23 @@ export const SellerOrdersPage = () => {
               <textarea
                 rows={3}
                 value={reason}
-                onChange={(e) => { setReason(e.target.value); setReasonError(false); }}
+                onChange={(e) => {
+                  setReason(e.target.value);
+                  setReasonError(false);
+                }}
                 placeholder="Escribe la razón por la que no puedes atender este pedido…"
                 className={`${inputCls} resize-none`}
               />
             </Field>
             {real && (
-              <p className="rounded-2xl bg-[#DCE8D2]/60 p-3.5 text-xs text-[#3E5C41]">Las unidades del pedido vuelven a tu inventario.</p>
+              <p className="rounded-2xl bg-[#DCE8D2]/60 p-3.5 text-xs text-[#3E5C41]">
+                Las unidades del pedido vuelven a tu inventario.
+              </p>
             )}
             {cancelling.numeroFactura && (
               <p className="rounded-2xl bg-[#F8EBC2]/70 p-3.5 text-xs text-[#6B5410]">
-                Este pedido ya tiene la factura {cancelling.numeroFactura}. Recuerda emitir la nota de crédito correspondiente. El stock volverá a tu inventario.
+                Este pedido ya tiene la factura {cancelling.numeroFactura}. Recuerda emitir la nota
+                de crédito correspondiente. El stock volverá a tu inventario.
               </p>
             )}
           </div>

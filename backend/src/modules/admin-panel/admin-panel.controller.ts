@@ -174,4 +174,20 @@ export class AdminPanelController {
   ) {
     return this.adminService.getSuscripciones(page, limit);
   }
+
+  @Get('commissions')
+  getComisiones(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(200), ParseIntPipe) limit: number,
+  ) {
+    return this.adminService.getComisiones(page, limit);
+  }
+
+  @Patch('commissions/:id/liquidate')
+  liquidarComision(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.adminService.liquidarComision(id, adminIdDe(req));
+  }
 }

@@ -41,6 +41,17 @@ export const SellerDashboardPage = () => {
   const top = [...sold.values()].sort((a, b) => b.qty - a.qty).slice(0, 4);
 
   const alerts: Alert[] = [
+    ...(pending.length > 0
+      ? [{
+          icon: Receipt,
+          text:
+            pending.length === 1
+              ? 'Tienes 1 pedido nuevo esperando tu confirmación.'
+              : `Tienes ${pending.length} pedidos nuevos esperando tu confirmación.`,
+          to: '/vendedor/pedidos',
+          tone: 'amber' as const,
+        }]
+      : []),
     ...products.filter((p) => p.estado === 'RECHAZADO').map((p) => ({
       icon: PackageX, text: `“${p.nombre}” fue rechazado. Corrígelo y vuelve a enviarlo.`, to: '/vendedor/productos', tone: 'red' as const,
     })),
@@ -163,6 +174,7 @@ export const SellerDashboardPage = () => {
                     >
                       <a.icon className="mt-0.5 h-4 w-4 shrink-0" />
                       <span className="flex-1 leading-snug">{a.text}</span>
+                      <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 opacity-60" />
                     </Link>
                   </li>
                 ))}

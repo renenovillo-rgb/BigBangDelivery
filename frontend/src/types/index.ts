@@ -42,6 +42,18 @@ export type EstadoSolicitud = 'PENDIENTE' | 'APROBADA' | 'RECHAZADA';
 
 export type TarifaIva = 0 | 15;
 
+export type EmisorFacturaCliente = 'COMERCIO' | 'PLATAFORMA_TERCEROS';
+
+export type EstadoLiquidacionComision = 'PENDIENTE' | 'LIQUIDADO';
+
+export interface EventoHistorialPedido {
+  estado: EstadoPedido;
+  fecha: string;
+  actor: 'comprador' | 'vendedor' | 'admin';
+  nota?: string;
+  evidenciaUrl?: string;
+}
+
 
 // ==========================================
 // 2. USUARIO Y AUTENTICACIÓN
@@ -225,6 +237,8 @@ export interface Pedido {
   numeroFactura?: string; // Se asigna al aceptar el pedido y emitir la factura
   /** Indicaciones del comprador para la entrega */
   notas?: string | null;
+  /** Historial cronológico de transiciones de estado y evidencia fotográfica */
+  historialEstados?: EventoHistorialPedido[];
 
   fechaCreacion: string;
   fechaActualizacion?: string;

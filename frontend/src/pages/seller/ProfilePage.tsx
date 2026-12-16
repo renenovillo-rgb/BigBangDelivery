@@ -28,7 +28,22 @@ const REQUEST_STATUS: Record<SolicitudActualizacionPerfil['estado'], { label: st
 };
 
 export const SellerProfilePage = () => {
-  const { profile, plan, subscription, products, settings, storeOpen, changeRequests, publicProfile, profileRequests, addChangeRequest, addProfileRequest } = useSeller();
+  const {
+    profile,
+    plan,
+    subscription,
+    tieneSuscripcionReal,
+    miTienda,
+    cuenta,
+    products,
+    settings,
+    storeOpen,
+    changeRequests,
+    publicProfile,
+    profileRequests,
+    addChangeRequest,
+    addProfileRequest,
+  } = useSeller();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [campo, setCampo] = useState<ChangeField>('direccionNegocio');
@@ -236,7 +251,17 @@ export const SellerProfilePage = () => {
               </p>
               <p className="flex items-center justify-between gap-3">
                 <span className="text-[#2F3A2F]/60">Aprobación</span>
-                <Pill tone="green" icon={BadgeCheck}>Aprobada</Pill>
+                {cuenta === 'lista' && miTienda ? (
+                  miTienda.estado === 'aprobado' ? (
+                    <Pill tone="green" icon={BadgeCheck}>Aprobada</Pill>
+                  ) : miTienda.estado === 'suspendido' ? (
+                    <Pill tone="red">Suspendida</Pill>
+                  ) : (
+                    <Pill tone="amber" icon={Clock}>En revisión</Pill>
+                  )
+                ) : (
+                  <Pill tone="green" icon={BadgeCheck}>Aprobada</Pill>
+                )}
               </p>
               <p className="flex items-start gap-2 text-[#2F3A2F]/70"><Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#86A789]" /> {settings.horarioAtencion}</p>
             </div>
@@ -245,19 +270,42 @@ export const SellerProfilePage = () => {
 
           <Card className="p-5 sm:p-6">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-extrabold text-[#2F3A2F] sm:text-lg">{plan.nombre}</h2>
-              <Pill tone={subscription.estado === 'activa' ? 'green' : 'red'}>{subscription.estado === 'activa' ? 'Activo' : 'Vencido'}</Pill>
+              <h2 className="text-base font-extrabold text-[#2F3A2F] sm:text-lg">
+                Plan {plan.nombre}
+              </h2>
+              {tieneSuscripcionReal ? (
+                <Pill tone={subscription.estado === 'activa' ? 'green' : 'red'}>
+                  {subscription.estado === 'activa' ? 'Activo' : 'Vencido'}
+                </Pill>
+              ) : (
+                <Pill tone="amber">Por activar</Pill>
+              )}
             </div>
-            <p className="mt-1 text-2xl font-extrabold text-[#4F6F52]">{money(plan.precioMensual)}<span className="text-xs font-medium text-[#2F3A2F]/45"> / mes</span></p>
+            <p className="mt-1 text-2xl font-extrabold text-[#4F6F52]">
+              {money(plan.precioMensual)}
+              <span className="text-xs font-medium text-[#2F3A2F]/45"> / mes</span>
+            </p>
             <p className="mt-3 flex justify-between text-sm text-[#2F3A2F]/70">
-              <span>Publicaciones</span><span className="font-bold text-[#2F3A2F]">{used} de {plan.limiteProductos}</span>
+              <span>Publicaciones</span>
+              <span className="font-bold text-[#2F3A2F]">
+                {used} de {plan.limiteProductos}
+              </span>
             </p>
             <div className="mt-1.5 h-2.5 overflow-hidden rounded-full bg-[#2F3A2F]/10">
-              <div className={`h-full rounded-full ${usedPct >= 90 ? 'bg-[#B4533C]' : 'bg-[#4F6F52]'}`} style={{ width: `${usedPct}%` }} />
+              <div
+                className={`h-full rounded-full ${usedPct >= 90 ? 'bg-[#B4533C]' : 'bg-[#4F6F52]'}`}
+                style={{ width: `${usedPct}%` }}
+              />
             </div>
             <ul className="mt-3 space-y-1 text-xs text-[#2F3A2F]/60">
               <li>Comisión del {plan.comisionPorcentaje}% por venta.</li>
-              <li>Vigente hasta el {subscription.fechaFin} ({renewIn} día{renewIn === 1 ? '' : 's'}).</li>
+              {tieneSuscripcionReal ? (
+                <li>
+                  Vigente hasta el {subscription.fechaFin} ({renewIn} día{renewIn === 1 ? '' : 's'}).
+                </li>
+              ) : (
+                <li>Se activará por {plan.duracionDias} días cuando el administrador apruebe tu tienda.</li>
+              )}
             </ul>
           </Card>
 

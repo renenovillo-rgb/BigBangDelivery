@@ -26,11 +26,12 @@ export const daysFromNow = (days: number, hour = 10, minute = 0) => {
   return d;
 };
 
-/* Días que faltan hasta una fecha 'YYYY-MM-DD' (negativo si ya pasó) */
+/* Días que faltan hasta una fecha 'YYYY-MM-DD' o ISO (negativo si ya pasó) */
 export const daysUntil = (date: string) => {
+  const ymd = date.slice(0, 10);
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  return Math.round((new Date(`${date}T00:00:00`).getTime() - today.getTime()) / 86_400_000);
+  return Math.round((new Date(`${ymd}T00:00:00`).getTime() - today.getTime()) / 86_400_000);
 };
 
 const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
