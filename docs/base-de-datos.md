@@ -4,7 +4,7 @@ Guía de cómo está organizada la base de datos, qué guarda cada tabla, qué p
 
 - **Motor:** PostgreSQL 16, con TypeORM desde el backend NestJS.
 - **Fuente de verdad del esquema:** las migraciones en `backend/src/database/migrations`. Las entidades (`*.entity.ts`) describen el mismo esquema en código.
-- **Última revisión:** 17 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin`, `ModeracionProductos`, `PedidosComprador`, `TrazabilidadYComisiones` y `SolicitudesServicio`.
+- **Última revisión:** 17 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin`, `ModeracionProductos`, `PedidosComprador`, `TrazabilidadYComisiones`, `SolicitudesServicio` y `TiendaAbierta`.
 
 > **Regla del equipo:** cada pull request que agregue una migración debe actualizar también este documento (tabla, diagrama y, si aplica, la sección de problemas conocidos).
 
@@ -167,6 +167,7 @@ La tienda pública del vendedor, la que aprueba o suspende el administrador.
 |---|---|
 | `vendedor_id` | FK a **`usuarios`** (no al perfil). Borrar el usuario borra la tienda. |
 | `estado` | enum `pendiente`, `aprobado`, `suspendido`. Solo las tiendas `aprobado` muestran productos en el catálogo. |
+| `abierta` | boolean, `true` por defecto. Interruptor "Tienda abierta" del vendedor (`PATCH /vendedor/tienda/abierta`). Cerrada, sus productos y servicios siguen en el catálogo (marcados como cerrados), pero los pedidos y las solicitudes de servicio nuevos responden 409. Es independiente de `estado`, que controla el administrador. |
 | `ruc`, `nombre_comercial`, `email_comercial`… | Repiten datos que también están en `perfiles_vendedor` (problema P3). |
 
 #### `solicitudes_actualizacion_perfil`

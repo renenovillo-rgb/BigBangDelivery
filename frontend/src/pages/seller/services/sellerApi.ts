@@ -174,6 +174,10 @@ export const sellerApi = {
   // --- TIENDA (configuración inicial) ---
   getMiTienda: () => request<MiTienda>('/vendedor/tienda'),
 
+  /** Interruptor "Tienda abierta". */
+  cambiarApertura: (abierta: boolean) =>
+    request<{ abierta: boolean }>('/vendedor/tienda/abierta', { method: 'PATCH', body: JSON.stringify({ abierta }) }),
+
   configurarTienda: (dto: ConfigurarTiendaPayload) =>
     request<MiTienda>('/vendedor/tienda', {
       method: 'POST',

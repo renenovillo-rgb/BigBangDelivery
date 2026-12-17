@@ -94,6 +94,8 @@ export interface Tienda {
   logotipoUrl?: string;
   horarioAtencion?: string;
   estado: EstadoTienda;
+  /** Interruptor del vendedor: cerrada no recibe pedidos ni solicitudes (distinto de `estado`). */
+  abierta?: boolean;
   fechaCreacion: string;
 }
 

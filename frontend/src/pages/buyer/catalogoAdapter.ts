@@ -61,6 +61,7 @@ export const productoDesdeApi = (p: ProductoCatalogo): Product => {
     stock: p.stock,
     tags,
     seller: vendedorDesdeTienda(p.tienda, 'producer'),
+    storeOpen: p.tienda.abierta !== false,
   };
 };
 
@@ -86,6 +87,7 @@ export const servicioDesdeApi = (p: ProductoCatalogo): Service => ({
   image: p.imagenUrl ?? undefined,
   seller: vendedorDesdeTienda(p.tienda, 'provider'),
   modality: MODALIDADES.find((m) => m === p.modalidadServicio),
+  storeOpen: p.tienda.abierta !== false,
 });
 
 /** Solo las categorías que tienen algo que mostrar en la sección. */

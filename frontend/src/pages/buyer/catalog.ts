@@ -26,6 +26,8 @@ export interface Product {
   ivaRate?: number;
   /** Unidades disponibles; null = sin control de stock */
   stock?: number | null;
+  /** false: la tienda está cerrada por ahora (no se puede agregar al carrito) */
+  storeOpen?: boolean;
   /** Etiquetas de la ficha (caducidad, almacenamiento…) */
   tags?: string[];
   /** Perfil público de quien vende, armado desde la tienda */
@@ -40,6 +42,8 @@ export interface Service {
   real?: boolean;
   image?: string;
   seller?: Seller;
+  /** false: el prestador cerró su tienda por ahora (no recibe solicitudes) */
+  storeOpen?: boolean;
   /** Dónde se presta (servicios reales). A domicilio exige la dirección del comprador. */
   modality?: 'A_DOMICILIO' | 'PRESENCIAL' | 'VIRTUAL';
 }

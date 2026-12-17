@@ -52,7 +52,7 @@ export interface SellerContextValue {
   configurarTienda: (datos: ConfigurarTiendaPayload) => Promise<boolean>;
 
   notify: (message: string, tone?: 'ok' | 'error') => void;
-  setStoreOpen: (open: boolean) => void;
+  setStoreOpen: (open: boolean) => void | Promise<void>;
   updateSettings: (patch: Partial<SellerSettings>) => void;
 
   /**

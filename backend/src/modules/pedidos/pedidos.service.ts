@@ -137,6 +137,11 @@ export class PedidosService {
             'Uno de los productos de tu carrito ya no está disponible. Actualiza tu carrito e inténtalo de nuevo.',
           );
         }
+        if (producto.tienda && !producto.tienda.abierta) {
+          throw new ConflictException(
+            `${producto.tienda.nombreComercial} está cerrada por ahora y no recibe pedidos. Quita sus productos del carrito o inténtalo más tarde.`,
+          );
+        }
         if (producto.tipo === TipoItem.SERVICIO) {
           throw new BadRequestException(
             `"${producto.nombre}" es un servicio: solicítalo desde su ficha.`,

@@ -17,6 +17,8 @@ export interface TiendaPublica {
   logotipoUrl: string | null;
   categoriaPrincipal: string;
   desde: string;
+  /** false: la tienda está cerrada por ahora y no recibe pedidos ni solicitudes. */
+  abierta: boolean;
 }
 
 /** Producto o servicio tal como lo ve el comprador. */
@@ -137,6 +139,7 @@ export class CatalogoService {
         logotipoUrl: t.logotipoUrl ?? null,
         categoriaPrincipal: t.categoriaPrincipal,
         desde: t.fechaCreacion.toISOString(),
+        abierta: t.abierta,
       },
     };
   }

@@ -291,7 +291,8 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     subscription,
     tieneSuscripcionReal,
     settings,
-    storeOpen,
+    // Con la API manda lo guardado en la tienda; en modo de ejemplo, el estado local.
+    storeOpen: usarApi() && miTienda ? miTienda.abierta !== false : storeOpen,
     products,
     orders,
     serviceRequests: esDemo ? [] : apiSolicitudes ?? [],
@@ -331,9 +332,22 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
 
     notify,
 
-    setStoreOpen: (open) => {
+    setStoreOpen: async (open) => {
+      const mensaje = open
+        ? 'Tu tienda está abierta: ya recibes pedidos y solicitudes.'
+        : 'Tienda cerrada: no recibirás pedidos ni solicitudes nuevas hasta que la abras.';
+      if (usarApi() && miTienda) {
+        try {
+          const { abierta } = await sellerApi.cambiarApertura(open);
+          setMiTienda((t) => (t ? { ...t, abierta } : t));
+          notify(mensaje);
+        } catch (err) {
+          notify(extractNestErrorMessage(err), 'error');
+        }
+        return;
+      }
       setStoreOpenState(open);
-      notify(open ? 'Tu tienda está abierta: ya recibes pedidos.' : 'Tienda cerrada: no recibirás pedidos nuevos.');
+      notify(mensaje);
     },
 
     updateSettings: (patch: Partial<SellerSettings>) => setSettings((s) => ({ ...s, ...patch })),

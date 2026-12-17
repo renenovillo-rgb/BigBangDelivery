@@ -12,6 +12,8 @@ export interface TiendaPublica {
   logotipoUrl: string | null;
   categoriaPrincipal: string;
   desde: string;
+  /** false: cerrada por ahora, no recibe pedidos ni solicitudes */
+  abierta?: boolean;
 }
 
 export interface ProductoCatalogo {

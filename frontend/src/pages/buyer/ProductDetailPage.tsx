@@ -55,8 +55,10 @@ const ProductDetailContent = ({ product }: { product: Product }) => {
   const safeQty = Math.min(qty, maxAddQty);
   const subtotal = option.price * safeQty;
 
+  const closed = product.storeOpen === false;
+
   const handleAdd = () => {
-    if (outOfStock || reachedCartCap) return;
+    if (closed || outOfStock || reachedCartCap) return;
     addItem({ product, optionIdx, qty: safeQty, notes });
     setQty(1);
     setAddedFeedback(true);
@@ -255,21 +257,29 @@ const ProductDetailContent = ({ product }: { product: Product }) => {
 
         <PrimaryButton
           className="mt-6 justify-between"
-          disabled={outOfStock || reachedCartCap}
+          disabled={closed || outOfStock || reachedCartCap}
           onClick={handleAdd}
         >
           <span className="flex items-center gap-2">
             <ShoppingBasket className="h-5 w-5" />
-            {outOfStock
+            {closed
+              ? 'Tienda cerrada por ahora'
+              : outOfStock
               ? 'Agotado'
               : reachedCartCap
                 ? 'Stock máximo en tu carrito'
                 : 'Agregar al carrito'}
           </span>
-          {!outOfStock && !reachedCartCap && (
+          {!closed && !outOfStock && !reachedCartCap && (
             <span className="rounded-xl bg-[#F7F3E8]/20 px-3 py-1 text-sm">{money(subtotal)}</span>
           )}
         </PrimaryButton>
+        {closed && (
+          <p className="mt-3 rounded-2xl bg-[#F8EBC2]/70 px-4 py-3 text-sm text-[#6B5410]">
+            {seller.name} cerró su tienda por ahora y no está recibiendo pedidos. Vuelve a intentarlo más
+            tarde.
+          </p>
+        )}
 
         {addedFeedback && (
           <div
