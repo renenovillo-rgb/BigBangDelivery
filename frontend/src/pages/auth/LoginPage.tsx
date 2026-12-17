@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { hasPendingCheckout } from '../../context/cartStorage';
+import { tomarRegreso } from '../../services/regresoLogin';
 import type { RolRegistro } from '../../services/auth.service';
 import type { RolUsuario } from '../../types';
 
@@ -32,7 +33,7 @@ const redirectByRole = (rol: RolUsuario): string => {
     case 'vendedor':
       return '/vendedor/resumen';
     default:
-      return hasPendingCheckout() ? '/checkout' : '/catalogo';
+      return hasPendingCheckout() ? '/checkout' : tomarRegreso() ?? '/catalogo';
   }
 };
 

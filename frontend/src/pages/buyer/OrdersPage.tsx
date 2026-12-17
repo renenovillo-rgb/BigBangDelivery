@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   Banknote,
@@ -21,6 +21,7 @@ import { pedidosApi } from './services/pedidosApi';
 import type { PedidoApi } from './services/pedidosApi';
 import { ESTADO_A_STATUS, STATUS_STYLES, money } from './buyerFormat';
 import { BuyerContainer } from './buyerUi';
+import { MisSolicitudesServicio } from './MisSolicitudesServicio';
 
 type OrderFilter = 'todos' | 'activos' | 'entregados' | 'cancelados';
 
@@ -218,6 +219,9 @@ const OrderTrackingTimeline = ({
 export const OrdersPage = () => {
   const { token, usuario } = useAuth();
   const isBuyerSession = Boolean(token && usuario?.rol === 'comprador');
+  // ?vista=servicios muestra las solicitudes de servicio (p. ej. tras enviar una).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const vista = searchParams.get('vista') === 'servicios' ? 'servicios' : 'productos';
 
   const [orders, setOrders] = useState<PedidoApi[] | null>(null);
   const [filter, setFilter] = useState<OrderFilter>('todos');
@@ -342,9 +346,12 @@ export const OrdersPage = () => {
         <div>
           <h1 className="text-2xl font-extrabold text-[#2F3A2F] sm:text-3xl">Mis compras</h1>
           <p className="mt-1 text-sm text-[#2F3A2F]/60">
-            Seguimiento en tiempo real de tus pedidos y comprobante fotográfico de entrega.
+            {vista === 'servicios'
+              ? 'Tus solicitudes de servicio y la respuesta de cada prestador.'
+              : 'Seguimiento en tiempo real de tus pedidos y comprobante fotográfico de entrega.'}
           </p>
         </div>
+        {vista === 'productos' && (
         <div className="flex flex-col items-start gap-1.5 sm:items-end">
           <button
             type="button"
@@ -361,7 +368,30 @@ export const OrdersPage = () => {
             </span>
           )}
         </div>
+        )}
       </div>
+
+      <div role="tablist" aria-label="Tipo de compra" className="mt-5 inline-flex rounded-2xl bg-[#FFFFFF] p-1 shadow-sm ring-1 ring-black/5">
+        {(['productos', 'servicios'] as const).map((v) => (
+          <button
+            key={v}
+            type="button"
+            role="tab"
+            aria-selected={vista === v}
+            onClick={() => setSearchParams(v === 'servicios' ? { vista: v } : {}, { replace: true })}
+            className={`rounded-xl px-5 py-2 text-sm font-bold transition ${
+              vista === v ? 'bg-[#4F6F52] text-[#F7F3E8]' : 'text-[#2F3A2F]/70 hover:bg-[#DCE8D2]/50'
+            }`}
+          >
+            {v === 'productos' ? 'Productos' : 'Servicios'}
+          </button>
+        ))}
+      </div>
+
+      {vista === 'servicios' && token ? (
+        <MisSolicitudesServicio token={token} />
+      ) : (
+      <>
 
       {error && (
         <div
@@ -561,6 +591,9 @@ export const OrdersPage = () => {
           </div>
         )}
       </div>
+
+      </>
+      )}
 
       {/* Modal de foto de evidencia de entrega */}
       {evidenceModal && (

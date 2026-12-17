@@ -59,7 +59,7 @@ export interface ValidacionCuponApi {
   motivo?: string;
 }
 
-async function request<T>(token: string, path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(token: string, path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },

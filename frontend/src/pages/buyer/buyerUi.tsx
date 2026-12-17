@@ -1,17 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, ReactNode, TouchEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
-  CheckCircle2,
   MapPin,
   Star,
-  X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import type { Seller, Service } from './catalog';
-import { money, ratingLabel } from './buyerFormat';
+import type { Seller } from './catalog';
+import { ratingLabel } from './buyerFormat';
 
 export const BuyerContainer = ({
   children,
@@ -411,127 +409,6 @@ export const MediaPager = ({
             </>
           )}
         </button>
-      </div>
-    </div>
-  );
-};
-
-export const ServiceRequestModal = ({
-  service,
-  onClose,
-}: {
-  service: Service;
-  onClose: () => void;
-}) => {
-  const [when, setWhen] = useState('Hoy');
-  const [notes, setNotes] = useState('');
-  const [sent, setSent] = useState(false);
-  const Icon = service.icon;
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Solicitar ${service.title}`}
-      onClick={onClose}
-      className="fixed inset-0 z-[60] flex items-end justify-center bg-[#2F3A2F]/55 backdrop-blur-sm sm:items-center sm:p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-[2rem] bg-[#F7F3E8] p-5 shadow-2xl sm:rounded-[2rem] sm:p-8"
-      >
-        {sent ? (
-          <div className="flex flex-col items-center text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-[#4F6F52]">
-              <CheckCircle2 className="h-9 w-9 text-[#F7F3E8]" />
-            </div>
-            <h2 className="mt-4 text-2xl font-extrabold text-[#2F3A2F]">Solicitud enviada</h2>
-            <p className="mt-2 text-sm text-[#2F3A2F]/65">
-              {service.provider} se pondrá en contacto contigo para confirmar el horario y el precio
-              final.
-            </p>
-            <PrimaryButton className="mt-6" onClick={onClose}>
-              Listo
-            </PrimaryButton>
-          </div>
-        ) : (
-          <>
-            <div className="flex items-start gap-4">
-              <div
-                className={`flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${service.tone}`}
-              >
-                <Icon className={`h-8 w-8 ${service.iconColor}`} strokeWidth={1.5} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h2 className="text-lg font-extrabold leading-snug text-[#2F3A2F]">
-                  {service.title}
-                </h2>
-                <p className="text-sm font-medium text-[#4F6F52]">{service.provider}</p>
-                <p className="mt-1 flex items-center gap-1 text-xs text-[#2F3A2F]/60">
-                  <BadgeCheck className="h-4 w-4 text-[#4F6F52]" /> Aprobado por la administración
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Cerrar"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#FFFFFF] text-[#2F3A2F] ring-1 ring-black/5"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <p className="mt-4 text-sm leading-relaxed text-[#2F3A2F]/70">{service.description}</p>
-            <div className="mt-3 flex items-center justify-between rounded-2xl bg-[#FFFFFF] px-4 py-3 text-sm ring-1 ring-black/5">
-              <span className="text-[#2F3A2F]/60">Tarifa referencial</span>
-              <span className="font-extrabold text-[#4F6F52]">
-                {money(service.price)} / {service.unit}
-              </span>
-            </div>
-
-            <h3 className="mb-2.5 mt-5 text-sm font-bold text-[#2F3A2F]">¿Cuándo lo necesitas?</h3>
-            <div className="grid grid-cols-3 gap-2.5">
-              {['Hoy', 'Mañana', 'Esta semana'].map((w) => (
-                <button
-                  type="button"
-                  key={w}
-                  onClick={() => setWhen(w)}
-                  aria-pressed={when === w}
-                  className={`rounded-2xl px-3 py-2.5 text-sm font-semibold transition ${
-                    when === w
-                      ? 'bg-[#4F6F52] text-[#F7F3E8] shadow-md'
-                      : 'bg-[#FFFFFF] text-[#2F3A2F] ring-1 ring-black/10 hover:ring-[#4F6F52]/50'
-                  }`}
-                >
-                  {w}
-                </button>
-              ))}
-            </div>
-
-            <h3 className="mb-2.5 mt-5 text-sm font-bold text-[#2F3A2F]">
-              Detalles de la solicitud
-            </h3>
-            <textarea
-              rows={3}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Cuéntanos qué necesitas y dónde (referencia de la dirección)…"
-              className="w-full resize-none rounded-2xl bg-[#FFFFFF] p-4 text-sm text-[#2F3A2F] outline-none ring-1 ring-black/10 placeholder:text-[#2F3A2F]/35 focus:ring-2 focus:ring-[#4F6F52]"
-            />
-
-            <PrimaryButton className="mt-5" onClick={() => setSent(true)}>
-              Enviar solicitud <ArrowRight className="h-5 w-5" />
-            </PrimaryButton>
-          </>
-        )}
       </div>
     </div>
   );

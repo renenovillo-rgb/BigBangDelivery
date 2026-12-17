@@ -64,6 +64,8 @@ export const productoDesdeApi = (p: ProductoCatalogo): Product => {
   };
 };
 
+const MODALIDADES = ['A_DOMICILIO', 'PRESENCIAL', 'VIRTUAL'] as const;
+
 export const servicioDesdeApi = (p: ProductoCatalogo): Service => ({
   id: p.id,
   real: true,
@@ -83,6 +85,7 @@ export const servicioDesdeApi = (p: ProductoCatalogo): Service => ({
   sellerId: p.tienda.id,
   image: p.imagenUrl ?? undefined,
   seller: vendedorDesdeTienda(p.tienda, 'provider'),
+  modality: MODALIDADES.find((m) => m === p.modalidadServicio),
 });
 
 /** Solo las categorías que tienen algo que mostrar en la sección. */
