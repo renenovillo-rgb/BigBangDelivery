@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  BarChart3, BookOpen, Bell, LayoutDashboard, LogOut, Menu, Package, Receipt, Settings, Store, UserRound, X,
+  BarChart3, BookOpen, Bell, LayoutDashboard, LogOut, Menu, Package, Receipt, Settings, Store, UserRound, Wrench, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -16,6 +16,7 @@ const isDesktop = () => window.matchMedia('(min-width: 1024px)').matches;
 const SECTION_TITLES: Record<string, string> = {
   resumen: 'Resumen',
   pedidos: 'Pedidos',
+  solicitudes: 'Solicitudes de servicio',
   productos: 'Productos y servicios',
   historias: 'Historias',
   ventas: 'Ventas y facturas',
@@ -24,7 +25,7 @@ const SECTION_TITLES: Record<string, string> = {
 };
 
 export const SellerLayout = () => {
-  const { profile, orders, storeOpen, setStoreOpen, cuenta, miTienda } = useSeller();
+  const { profile, orders, serviceRequests, storeOpen, setStoreOpen, cuenta, miTienda } = useSeller();
   const { logout } = useAuth();
   const { pathname } = useLocation();
   const navigate = useNavigate();
@@ -39,6 +40,7 @@ export const SellerLayout = () => {
   const sinTienda = cuenta === 'cargando' || cuenta === 'sin-tienda';
   const nombreTienda = sinTienda ? 'Tu tienda' : profile.nombreComercial ?? profile.nombreCompleto;
   const pending = orders.filter((o) => o.estadoPedido === 'PENDIENTE').length;
+  const solicitudesNuevas = serviceRequests.filter((s) => s.estado === 'PENDIENTE').length;
   const current = SECTION_TITLES[pathname.split('/')[2] ?? 'resumen'] ?? 'Panel del vendedor';
 
   const groups: { title: string; items: NavItem[] }[] = [
@@ -47,6 +49,7 @@ export const SellerLayout = () => {
       items: [
         { to: '/vendedor/resumen', label: 'Resumen', icon: LayoutDashboard },
         { to: '/vendedor/pedidos', label: 'Pedidos', icon: Receipt, badge: pending },
+        { to: '/vendedor/solicitudes', label: 'Solicitudes de servicio', icon: Wrench, badge: solicitudesNuevas },
       ],
     },
     {

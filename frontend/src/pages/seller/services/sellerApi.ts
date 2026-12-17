@@ -7,11 +7,19 @@ import type {
   Producto,
   SolicitudActualizacionPerfil,
   SolicitudHistoriaProducto,
+  SolicitudServicio,
   SuscripcionVendedor,
   TarifaIva,
   Tienda,
   TipoItem,
 } from '../../../types';
+
+/** Respuesta del prestador a una solicitud de servicio. */
+export interface RespuestaSolicitud {
+  precioAcordado?: number;
+  mensaje?: string;
+  motivo?: string;
+}
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:3000/api';
 
@@ -243,6 +251,28 @@ export const sellerApi = {
 
   cancelarPedido: (id: string, motivo: string) =>
     request<Pedido>(`/vendedor/pedidos/${id}/cancelar`, { method: 'PATCH', body: JSON.stringify({ motivo }) }),
+
+  // --- SOLICITUDES DE SERVICIO ---
+  getSolicitudes: () => request<SolicitudServicio[]>('/vendedor/solicitudes-servicio'),
+
+  /** Precio acordado (sin IVA) y mensaje al comprador son opcionales. */
+  aceptarSolicitud: (id: string, datos: RespuestaSolicitud) =>
+    request<SolicitudServicio>(`/vendedor/solicitudes-servicio/${id}/aceptar`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        ...(datos.precioAcordado !== undefined ? { precioAcordado: datos.precioAcordado } : {}),
+        ...(datos.mensaje?.trim() ? { mensaje: datos.mensaje.trim() } : {}),
+      }),
+    }),
+
+  rechazarSolicitud: (id: string, motivo: string) =>
+    request<SolicitudServicio>(`/vendedor/solicitudes-servicio/${id}/rechazar`, { method: 'PATCH', body: JSON.stringify({ motivo }) }),
+
+  completarSolicitud: (id: string) =>
+    request<SolicitudServicio>(`/vendedor/solicitudes-servicio/${id}/completar`, { method: 'PATCH' }),
+
+  cancelarSolicitud: (id: string, motivo: string) =>
+    request<SolicitudServicio>(`/vendedor/solicitudes-servicio/${id}/cancelar`, { method: 'PATCH', body: JSON.stringify({ motivo }) }),
 
   // --- HISTORIAS ---
   getHistorias: () => request<SolicitudHistoriaProducto[]>('/vendedor/historias'),

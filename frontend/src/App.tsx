@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { SellerDashboardPage } from './pages/seller/DashboardPage';
 import { SellerOrdersPage } from './pages/seller/OrdersPage';
+import { SellerServiceRequestsPage } from './pages/seller/ServiceRequestsPage';
 import { SellerProfilePage } from './pages/seller/ProfilePage';
 import { SellerSalesPage } from './pages/seller/SalesPage';
 import { SellerSettingsPage } from './pages/seller/SettingsPage';
@@ -88,6 +89,7 @@ function App() {
                 <Route path="/vendedor" element={<SellerLayout />}>
                   <Route path="resumen" element={<SellerDashboardPage />} />
                   <Route path="pedidos" element={<SellerOrdersPage />} />
+                  <Route path="solicitudes" element={<SellerServiceRequestsPage />} />
                   <Route path="productos" element={<SellerProductsPage />} />
                   <Route path="historias" element={<SellerStoriesPage />} />
                   <Route path="ventas" element={<SellerSalesPage />} />

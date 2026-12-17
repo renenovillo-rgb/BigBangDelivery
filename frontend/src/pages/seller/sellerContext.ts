@@ -1,12 +1,13 @@
 import { createContext, useContext } from 'react';
 import type {
   PerfilVendedor, Pedido, PlanSuscripcion, Producto, SolicitudActualizacionPerfil,
-  SolicitudHistoriaProducto, SuscripcionVendedor, Tienda,
+  SolicitudHistoriaProducto, SolicitudServicio, SuscripcionVendedor, Tienda,
 } from '../../types';
 import type {
   AvanzarPedidoOpciones,
   CategoriaApi,
   ConfigurarTiendaPayload,
+  RespuestaSolicitud,
 } from './services/sellerApi';
 import type { Seller } from '../buyer/catalog';
 import type { ProfileRequest, PublicProfileChanges } from '../../platform/platformData';
@@ -32,6 +33,8 @@ export interface SellerContextValue {
   storeOpen: boolean;
   products: Producto[];
   orders: Pedido[];
+  /** Solicitudes de servicio de la tienda (solo con la API; vacío en modo de ejemplo) */
+  serviceRequests: SolicitudServicio[];
   stories: SolicitudHistoriaProducto[];
   changeRequests: SolicitudActualizacionPerfil[];
   profileRequests: ProfileRequest[];
@@ -62,6 +65,12 @@ export interface SellerContextValue {
   ) => string | undefined | Promise<boolean>;
   advanceOrder: (id: string, opciones?: AvanzarPedidoOpciones) => boolean | Promise<boolean>;
   cancelOrder: (id: string, motivo: string) => void | Promise<void>;
+  /** Responde una solicitud de servicio. Devuelve false si el backend la rechazó. */
+  respondServiceRequest: (
+    id: string,
+    accion: 'aceptar' | 'rechazar' | 'completar' | 'cancelar',
+    datos?: RespuestaSolicitud,
+  ) => Promise<boolean>;
 
   /** Devuelve false si no se pudo guardar (por ejemplo, límite del plan). */
   saveProduct: (form: ProductForm, editingId: string | null, asDraft: boolean) => boolean | Promise<boolean>;
