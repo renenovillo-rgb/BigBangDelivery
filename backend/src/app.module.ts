@@ -11,6 +11,7 @@ import { SellerModule } from './modules/seller/seller.module';
 import { SriModule } from './modules/seller/sri/sri.module';
 import { CatalogoModule } from './modules/catalogo/catalogo.module';
 import { PedidosModule } from './modules/pedidos/pedidos.module';
+import { SolicitudesServicioModule } from './modules/solicitudes-servicio/solicitudes-servicio.module';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { PedidosModule } from './modules/pedidos/pedidos.module';
     SriModule,
     CatalogoModule,
     PedidosModule,
+    SolicitudesServicioModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
