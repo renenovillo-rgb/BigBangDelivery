@@ -32,7 +32,8 @@ const SERVICE_STEPS = [
 const ServiceDetailContent = ({ service }: { service: Service }) => {
   // ?solicitar=1: el comprador vuelve del login y retoma su solicitud.
   const [searchParams, setSearchParams] = useSearchParams();
-  const [requesting, setRequesting] = useState(() => searchParams.get('solicitar') === '1');
+  const closed = service.storeOpen === false;
+  const [requesting, setRequesting] = useState(() => !closed && searchParams.get('solicitar') === '1');
 
   useEffect(() => {
     if (searchParams.has('solicitar')) setSearchParams({}, { replace: true });
@@ -135,9 +136,21 @@ const ServiceDetailContent = ({ service }: { service: Service }) => {
             ))}
           </ol>
 
-          <PrimaryButton className="mt-6" onClick={() => setRequesting(true)}>
-            Solicitar servicio <ArrowRight className="h-5 w-5" />
+          <PrimaryButton className="mt-6" disabled={closed} onClick={() => setRequesting(true)}>
+            {closed ? (
+              'Prestador cerrado por ahora'
+            ) : (
+              <>
+                Solicitar servicio <ArrowRight className="h-5 w-5" />
+              </>
+            )}
           </PrimaryButton>
+          {closed && (
+            <p className="mt-3 rounded-2xl bg-[#F8EBC2]/70 px-4 py-3 text-sm text-[#6B5410]">
+              {service.provider} cerró su tienda por ahora y no está recibiendo solicitudes. Vuelve a
+              intentarlo más tarde.
+            </p>
+          )}
         </div>
       </div>
 

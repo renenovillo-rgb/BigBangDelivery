@@ -8,6 +8,7 @@ import {
   Leaf,
   Loader2,
   MapPin,
+  Moon,
   Package,
   Plus,
   Salad,
@@ -104,6 +105,13 @@ const CategoryBar = ({
   );
 };
 
+/** Distintivo sobre la imagen cuando la tienda cerró por ahora. */
+const ClosedBadge = () => (
+  <span className="absolute bottom-2 left-2 flex items-center gap-1 rounded-full bg-[#2F3A2F]/85 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[#F7F3E8]">
+    <Moon className="h-3 w-3" /> Tienda cerrada
+  </span>
+);
+
 const ProductCard = ({
   p,
   justAdded,
@@ -115,6 +123,7 @@ const ProductCard = ({
 }) => {
   const Icon = p.icon;
   const outOfStock = p.stock !== undefined && p.stock !== null && p.stock <= 0;
+  const closed = p.storeOpen === false;
 
   return (
     <article className="group flex flex-col overflow-hidden rounded-3xl bg-[#FFFFFF] text-left shadow-sm ring-1 ring-black/5 transition hover:-translate-y-0.5 hover:shadow-md">
@@ -145,6 +154,7 @@ const ProductCard = ({
             IVA 0%
           </span>
         )}
+        {closed && <ClosedBadge />}
       </Link>
 
       <div className="flex flex-1 flex-col p-3.5">
@@ -166,10 +176,16 @@ const ProductCard = ({
           </Link>
           <button
             type="button"
-            disabled={outOfStock}
+            disabled={outOfStock || closed}
             onClick={() => onQuickAdd(p)}
-            aria-label={outOfStock ? `${p.name} agotado` : `Agregar ${p.name} al carrito`}
-            title={outOfStock ? 'Agotado' : 'Agregar al carrito'}
+            aria-label={
+              closed
+                ? `${p.name}: tienda cerrada por ahora`
+                : outOfStock
+                  ? `${p.name} agotado`
+                  : `Agregar ${p.name} al carrito`
+            }
+            title={closed ? 'Tienda cerrada por ahora' : outOfStock ? 'Agotado' : 'Agregar al carrito'}
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition active:scale-90 disabled:cursor-not-allowed disabled:opacity-40 ${
               justAdded
                 ? 'bg-[#2F3A2F] text-[#DCE8D2]'
@@ -200,6 +216,7 @@ const ServiceCard = ({ s }: { s: Service }) => {
         <span className="absolute left-2.5 top-2.5 flex items-center gap-1 rounded-full bg-[#4F6F52] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[#F7F3E8]">
           <BadgeCheck className="h-3.5 w-3.5" /> Aprobado
         </span>
+        {s.storeOpen === false && <ClosedBadge />}
       </Link>
       <div className="flex flex-1 flex-col p-4">
         <Link to={`/servicio/${s.id}`} className="block">
