@@ -53,6 +53,8 @@ npm run start:dev
 ```
 > Servidor corriendo en `http://localhost:3000`
 
+**Publicar una versión de prueba en internet** (Vercel + Render + Supabase): [`docs/deploy.md`](docs/deploy.md).
+
 **Esquema de base de datos.** Qué guarda cada tabla y cómo se relacionan: [`docs/base-de-datos.md`](docs/base-de-datos.md). Las tablas se crean con migraciones (`backend/src/database/migrations`), no con `synchronize`.
 - Si cambias una entidad, genera la migración: `npm run migration:generate src/database/migrations/NombreDelCambio`.
 - Si tu base local ya se había creado con `synchronize`, basta con `npm run migration:run`: la migración inicial detecta las tablas existentes y solo aplica las posteriores. No uses `--fake`, porque marcaría también esas migraciones como aplicadas sin crearlas.
@@ -77,7 +79,7 @@ npm run dev
 big-ban-delivery/
 ├── .github/              # Plantillas de Pull Request
 ├── backend/              # API REST con NestJS (Auth, Usuarios, Catálogo, Pedidos, Vendedor)
-├── docs/                 # Documentación técnica (base de datos)
+├── docs/                 # Documentación técnica (base de datos, deploy)
 ├── frontend/             # Cliente React + Vite (Paneles Admin, Comprador y Vendedor)
 ├── docker-compose.yml    # Contenedor local de PostgreSQL
 ├── .env.example          # Plantilla de variables de entorno

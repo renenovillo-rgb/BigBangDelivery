@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import * as path from 'path';
 import { debeSincronizarEsquema } from './schema-sync';
+import { opcionesConexion } from './conexion';
 
 @Module({
   imports: [
@@ -17,11 +18,15 @@ import { debeSincronizarEsquema } from './schema-sync';
 
         return {
           type: 'postgres',
-          host: configService.get<string>('DB_HOST'),
-          port: parseInt(configService.get<string>('DB_PORT', '5432'), 10),
-          username: configService.get<string>('DB_USER'),
-          password: configService.get<string>('DB_PASSWORD'),
-          database: configService.get<string>('DB_NAME'),
+          ...opcionesConexion({
+            DB_URL: configService.get<string>('DB_URL'),
+            DB_SSL: configService.get<string>('DB_SSL'),
+            DB_HOST: configService.get<string>('DB_HOST'),
+            DB_PORT: configService.get<string>('DB_PORT'),
+            DB_USER: configService.get<string>('DB_USER'),
+            DB_PASSWORD: configService.get<string>('DB_PASSWORD'),
+            DB_NAME: configService.get<string>('DB_NAME'),
+          }),
           entities: [baseDir + '/../**/*.entity{.ts,.js}'],
           migrations: [baseDir + '/migrations/*{.ts,.js}'],
           // En producción las migraciones pendientes se aplican al arrancar.
