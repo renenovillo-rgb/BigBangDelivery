@@ -14,6 +14,7 @@ import { SellerProvider } from './pages/seller/SellerProvider';
 import { AuthProvider } from './context/AuthContext';
 import { CartProvider } from './context/CartContext';
 import LandingPage from './pages/LandingPage';
+import { AvisoServidor } from './components/AvisoServidor';
 import LoginPage from './pages/auth/LoginPage';
 
 // Buyer Pages (rutas reales de e-commerce)
@@ -41,6 +42,7 @@ import CommissionsPage from './pages/admin/CommissionsPage';
 function App() {
   return (
     <BrowserRouter basename={import.meta.env.BASE_URL}>
+      <AvisoServidor />
       <AuthProvider>
         <CartProvider>
           <PlatformProvider>
