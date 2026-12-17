@@ -4,7 +4,7 @@ Guía de cómo está organizada la base de datos, qué guarda cada tabla, qué p
 
 - **Motor:** PostgreSQL 16, con TypeORM desde el backend NestJS.
 - **Fuente de verdad del esquema:** las migraciones en `backend/src/database/migrations`. Las entidades (`*.entity.ts`) describen el mismo esquema en código.
-- **Última revisión:** 15 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin`, `ModeracionProductos`, `PedidosComprador` y `TrazabilidadYComisiones`.
+- **Última revisión:** 17 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin`, `ModeracionProductos`, `PedidosComprador`, `TrazabilidadYComisiones` y `SolicitudesServicio`.
 
 > **Regla del equipo:** cada pull request que agregue una migración debe actualizar también este documento (tabla, diagrama y, si aplica, la sección de problemas conocidos).
 
@@ -77,6 +77,9 @@ erDiagram
     tiendas ||--o{ pedidos : "recibe"
     tiendas ||--o{ suscripciones_vendedores : "contrata"
     tiendas ||--o{ liquidaciones_comision : "liquida"
+    tiendas ||--o{ solicitudes_servicio : "recibe"
+    usuarios ||--o{ solicitudes_servicio : "solicita"
+    productos |o--o{ solicitudes_servicio : "servicio_id (SET NULL)"
     planes_suscripcion |o..o{ suscripciones_vendedores : "plan_id (sin FK)"
 
     pedidos ||--o{ detalle_pedidos : "contiene"
@@ -114,6 +117,7 @@ tiendas.vendedor_id → usuarios.id
 | `detalle_pedidos` | `DetallePedido` (`entities/detalle-pedido.entity.ts`) | Comprador, al crear el pedido | Comprador, vendedor, admin; al cancelar, para devolver stock |
 | `planes_suscripcion` | `PlanSuscripcion` | Seed | Vendedor (`GET /vendedor/tienda`), panel admin (suscripciones y comisiones), pedidos |
 | `suscripciones_vendedores` | `SuscripcionVendedor` | Seed, panel admin (al aprobar tienda) | Vendedor (`GET /vendedor/tienda`), panel admin, pedidos (cálculo de comisión) |
+| `solicitudes_servicio` | `SolicitudServicio` (`entities/solicitud-servicio.entity.ts`) | Comprador (`POST /comprador/solicitudes-servicio`, cancelar), prestador (`/vendedor/solicitudes-servicio`: aceptar, rechazar, completar, cancelar) | Comprador (las suyas), prestador (las de su tienda) |
 | `liquidaciones_comision` | `LiquidacionComision` (`entities/liquidacion-comision.entity.ts`) | Pedidos (automático al pasar a `COMPLETADO`), panel admin (`PATCH /admin/commissions/:id/liquidate`) | Panel admin (`GET /admin/commissions`) |
 | `facturas_sri` | `FacturaSriEntity` (`modules/seller/sri/entities`) | SRI (`POST /sri/facturas/emitir-prueba`) | SRI (`GET /sri/facturas`) |
 | `servicios` | `Servicio` (`entities/servicio.entity.ts`) | Nadie | Nadie |
@@ -290,6 +294,41 @@ Con `tarifa_iva` y `valor_iva` por línea se puede armar la factura del SRI de u
 | `PATCH /vendedor/pedidos/:id/cancelar` | vendedor | Desde `PENDIENTE` hasta `LISTO`, con `motivo` obligatorio. Devuelve el stock. |
 | `GET /admin/commissions`, `PATCH /admin/commissions/:id/liquidate` | administrador | Consulta liquidaciones de comisiones consolidadas y marca liquidaciones como `LIQUIDADO` (auditado en `auditoria_admin`). |
 
+### 4.5b Solicitudes de servicio
+
+#### `solicitudes_servicio`
+El comprador pide un servicio (filas de `productos` con `tipo = 'SERVICIO'`) a su prestador. No descuenta stock, no se cobra en línea y no genera comisión ni factura: el precio final lo acuerdan las partes.
+
+| Columna | Notas |
+|---|---|
+| `numero_solicitud` | Único, legible: `SRV-` + la secuencia `solicitudes_servicio_numero_seq` (`SRV-000001`). |
+| `servicio_id` | FK a `productos` con `SET NULL`: la solicitud conserva la copia aunque el servicio desaparezca. |
+| `tienda_id`, `comprador_id` | FK con `RESTRICT`, igual que en `pedidos`. |
+| `nombre_servicio`, `unidad_medida`, `tarifa_referencial`, `tarifa_iva`, `modalidad` | Copia del servicio al momento de pedirlo. `tarifa_referencial` es el precio publicado, **sin IVA**. `unidad_medida` es `servicio` cuando el producto no la tiene. |
+| `nombre_cliente`, `email_cliente` | Tomados de la cuenta. |
+| `telefono_cliente`, `direccion_servicio` | Los envía el comprador. La dirección es obligatoria si la modalidad es `A_DOMICILIO`; en `PRESENCIAL` y `VIRTUAL` queda `NULL`. |
+| `plazo` | `HOY`, `MANANA` o `ESTA_SEMANA`. La fecha exacta se coordina con el prestador. |
+| `detalle` | Qué necesita el comprador (10 a 1000 caracteres). |
+| `estado` | `PENDIENTE`, `ACEPTADA`, `COMPLETADA`, `RECHAZADA` o `CANCELADA` (ver [flujo](#solicitud-de-servicio)). |
+| `precio_acordado` | Precio que propone el prestador al aceptar, sin IVA. Opcional; si es `NULL`, rige la tarifa. |
+| `respuesta_vendedor` | Mensaje al aceptar o motivo al rechazar. |
+| `motivo_cancelacion`, `cancelado_por` | `comprador` o `vendedor`. |
+
+Índices: `(tienda_id, fecha_creacion)` para el panel del prestador y `(comprador_id, estado)` para las reglas de creación.
+
+**Reglas al crear:** el servicio debe estar visible en el catálogo (sección 6.1); un comprador solo puede tener una solicitud abierta (`PENDIENTE` o `ACEPTADA`) por servicio y máximo 5 `PENDIENTE` en total. La creación bloquea la fila del comprador, así que dos envíos simultáneos no crean duplicados.
+
+| Endpoint | Rol | Qué hace |
+|---|---|---|
+| `POST /comprador/solicitudes-servicio` | comprador | Crea la solicitud (`servicioId`, `plazo`, `detalle`, `telefono`, `direccion?`). |
+| `GET /comprador/solicitudes-servicio` | comprador | Solo las suyas, con la tienda (nombre y teléfono). |
+| `PATCH /comprador/solicitudes-servicio/:id/cancelar` | comprador | Si está `PENDIENTE` o `ACEPTADA`. `motivo` opcional. |
+| `GET /vendedor/solicitudes-servicio?estado=` | vendedor | Las de su tienda. |
+| `PATCH /vendedor/solicitudes-servicio/:id/aceptar` | vendedor | Desde `PENDIENTE`. `precioAcordado` y `mensaje` opcionales. |
+| `PATCH /vendedor/solicitudes-servicio/:id/rechazar` | vendedor | Desde `PENDIENTE`, con `motivo`. |
+| `PATCH /vendedor/solicitudes-servicio/:id/completar` | vendedor | Desde `ACEPTADA`. |
+| `PATCH /vendedor/solicitudes-servicio/:id/cancelar` | vendedor | Desde `ACEPTADA`, con `motivo` (si está pendiente, se rechaza). |
+
 ### 4.6 Facturación electrónica (SRI)
 
 #### `facturas_sri`
@@ -381,6 +420,20 @@ Cualquier cancelación devuelve el stock de cada línea (`pedidos/inventario.ts`
 
 Aceptar el pedido todavía **no emite la factura electrónica**: el módulo SRI (`/sri/facturas`) existe, pero no está enlazado a los pedidos. Cuando se enlace, `facturas_sri.pedido_id` debe apuntar al pedido.
 
+### Solicitud de servicio
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDIENTE: comprador solicita
+    PENDIENTE --> ACEPTADA: prestador acepta (precio y mensaje opcionales)
+    PENDIENTE --> RECHAZADA: prestador rechaza con motivo
+    PENDIENTE --> CANCELADA: comprador
+    ACEPTADA --> COMPLETADA: prestador
+    ACEPTADA --> CANCELADA: comprador, o prestador con motivo
+```
+
+Cada cambio de estado bloquea la fila de la solicitud, para que dos acciones simultáneas no se pisen.
+
 ### Tienda
 
 ```mermaid
@@ -441,14 +494,14 @@ La regla **no cambia** el estado guardado del producto: al reactivar una tienda 
 - `NULL` = ilimitado, `0` = agotado.
 - El stock se **descuenta al crear el pedido** (no al aceptarlo), en la misma transacción y con bloqueo de filas (`pessimistic_write`), así dos compras simultáneas no venden la misma unidad. Si llega a 0, el producto pasa a `AGOTADO` y sale del catálogo.
 - Cancelar un pedido (comprador, vendedor o admin) lo devuelve; un producto `AGOTADO` que recupera stock vuelve a `PUBLICADO`.
-- Los productos con stock `NULL` (ilimitado) no se tocan. Los servicios no se compran por el carrito.
+- Los productos con stock `NULL` (ilimitado) no se tocan. Los servicios no se compran por el carrito: se piden con una solicitud (sección 4.5b), que no toca el stock.
 
 ### 6.4 Borrados en cascada
 
 Borrar un **usuario** intenta borrar en cascada su perfil de vendedor, su tienda, sus productos, sus solicitudes y las suscripciones de su tienda. El borrado falla, y no se borra nada, si:
 
 - tiene facturas emitidas como vendedor (`RESTRICT` en `facturas_sri`), o
-- tiene pedidos, como comprador o a través de su tienda (`RESTRICT` en `pedidos`). El historial de compras se conserva siempre.
+- tiene pedidos o solicitudes de servicio, como comprador o a través de su tienda (`RESTRICT` en `pedidos` y `solicitudes_servicio`). El historial de compras se conserva siempre.
 
 Borrar un producto deja sus líneas de pedido con `productoId` en `NULL`; el pedido conserva el nombre y el precio copiados.
 
