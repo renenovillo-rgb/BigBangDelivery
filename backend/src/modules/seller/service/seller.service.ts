@@ -181,6 +181,16 @@ export class SellerService {
    * Estado de la cuenta del vendedor. Sin perfil ni tienda, el panel le pide configurar
    * su tienda; con tienda pendiente o suspendida, le explica por qué no vende todavía.
    */
+  async cambiarApertura(usuarioId: string, abierta: boolean) {
+    const tienda = await this.tiendaRepo.findOne({ where: { vendedorId: usuarioId } });
+    if (!tienda) {
+      throw new NotFoundException('Primero configura tu tienda.');
+    }
+    // update en vez de save: solo cambia esta columna, sin pisar lo que el admin haya cambiado.
+    await this.tiendaRepo.update(tienda.id, { abierta });
+    return { abierta };
+  }
+
   async getMiTienda(usuarioId: string) {
     const [perfil, tienda] = await Promise.all([
       this.perfilRepo.findOne({ where: { usuarioId } }),

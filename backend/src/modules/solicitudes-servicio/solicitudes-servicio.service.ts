@@ -58,6 +58,11 @@ export class SolicitudesServicioService {
       if (!servicio) {
         throw new NotFoundException('Este servicio ya no está disponible.');
       }
+      if (!servicio.tienda.abierta) {
+        throw new ConflictException(
+          `${servicio.tienda.nombreComercial} está cerrada por ahora y no recibe solicitudes. Inténtalo más tarde.`,
+        );
+      }
       if (servicio.tipo !== TipoItem.SERVICIO) {
         throw new BadRequestException(
           `"${servicio.nombre}" es un producto: agrégalo al carrito para comprarlo.`,

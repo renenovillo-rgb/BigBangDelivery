@@ -57,6 +57,13 @@ export class Tienda {
   })
   estado: EstadoTienda;
 
+  /**
+   * Interruptor del vendedor ("Tienda abierta"). Cerrada, sus productos siguen en el catálogo
+   * pero no recibe pedidos ni solicitudes de servicio. Es distinto de `estado`, que controla el admin.
+   */
+  @Column({ type: 'boolean', default: true })
+  abierta: boolean;
+
   @CreateDateColumn({ name: 'fecha_creacion' })
   fechaCreacion: Date;
 }

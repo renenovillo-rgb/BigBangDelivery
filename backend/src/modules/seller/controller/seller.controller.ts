@@ -24,6 +24,7 @@ import { SellerService } from '../service/seller.service';
 import { UpdateStoryRequestDto } from '../dto/update-story-request.dto';
 import { PausarProductoDto } from '../dto/pausar-producto.dto';
 import { ConfigurarTiendaDto } from '../dto/configurar-tienda.dto';
+import { CambiarAperturaDto } from '../dto/cambiar-apertura.dto';
 
 
 @Controller('vendedor')
@@ -46,6 +47,12 @@ export class SellerController {
   @Post('tienda')
   configurarTienda(@Req() req: any, @Body() dto: ConfigurarTiendaDto) {
     return this.sellerService.configurarTienda(this.extractUserId(req), dto);
+  }
+
+  /** Interruptor "Tienda abierta": cerrada, no recibe pedidos ni solicitudes nuevas. */
+  @Patch('tienda/abierta')
+  cambiarApertura(@Req() req: any, @Body() dto: CambiarAperturaDto) {
+    return this.sellerService.cambiarApertura(this.extractUserId(req), dto.abierta);
   }
 
   // --- PERFIL ---
