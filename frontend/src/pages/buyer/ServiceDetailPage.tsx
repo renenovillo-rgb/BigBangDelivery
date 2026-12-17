@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useOutletContext, useParams } from 'react-router-dom';
+import { Link, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
@@ -20,17 +20,23 @@ import {
   MediaPager,
   PrimaryButton,
   SellerProfile,
-  ServiceRequestModal,
 } from './buyerUi';
+import { ServiceRequestModal } from './ServiceRequestModal';
 
 const SERVICE_STEPS = [
   'Envías tu solicitud con el día y los detalles.',
   'El prestador la revisa y te contacta para confirmar horario y precio final.',
-  'Recibes el servicio y calificas tu experiencia.',
+  'Recibes el servicio y sigues tu solicitud en "Mis compras".',
 ];
 
 const ServiceDetailContent = ({ service }: { service: Service }) => {
-  const [requesting, setRequesting] = useState(false);
+  // ?solicitar=1: el comprador vuelve del login y retoma su solicitud.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [requesting, setRequesting] = useState(() => searchParams.get('solicitar') === '1');
+
+  useEffect(() => {
+    if (searchParams.has('solicitar')) setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams]);
   const demoSeller = usePublicSeller(service.sellerId);
   const seller = service.seller ?? demoSeller;
   const Icon = service.icon;

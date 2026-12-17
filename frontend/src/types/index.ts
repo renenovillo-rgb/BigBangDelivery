@@ -314,3 +314,43 @@ export interface SuscripcionVendedor {
   fechaFin: string;
   estado: EstadoSuscripcion;
 }
+
+/* ------------------------- Solicitudes de servicio ------------------------- */
+
+export type EstadoSolicitudServicio = 'PENDIENTE' | 'ACEPTADA' | 'COMPLETADA' | 'RECHAZADA' | 'CANCELADA';
+export type PlazoServicio = 'HOY' | 'MANANA' | 'ESTA_SEMANA';
+
+/** Solicitud de un servicio tal como la devuelve el backend (comprador y prestador). */
+export interface SolicitudServicio {
+  id: string;
+  numeroSolicitud: string;
+  servicioId: string | null;
+  nombreServicio: string;
+  unidadMedida: string;
+  /** Precio publicado, sin IVA */
+  tarifaReferencial: number;
+  tarifaIva: number;
+  modalidad: 'A_DOMICILIO' | 'PRESENCIAL' | 'VIRTUAL' | null;
+  nombreCliente: string;
+  emailCliente: string;
+  telefonoCliente: string;
+  direccionServicio: string | null;
+  plazo: PlazoServicio;
+  detalle: string;
+  estado: EstadoSolicitudServicio;
+  /** Precio propuesto por el prestador al aceptar, sin IVA */
+  precioAcordado: number | null;
+  /** Mensaje al aceptar o motivo al rechazar */
+  respuestaVendedor: string | null;
+  motivoCancelacion: string | null;
+  canceladoPor: 'comprador' | 'vendedor' | null;
+  fechaCreacion: string;
+  fechaActualizacion: string;
+  tienda?: { id: string; nombreComercial: string; telefono: string };
+}
+
+export const PLAZO_SERVICIO_LABEL: Record<PlazoServicio, string> = {
+  HOY: 'Hoy',
+  MANANA: 'Mañana',
+  ESTA_SEMANA: 'Esta semana',
+};

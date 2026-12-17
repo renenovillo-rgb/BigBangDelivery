@@ -12,6 +12,9 @@ import { RegisterDto } from './dto/register.dto';
 import { User } from '../users/entities/user.entity';
 import { RespuestaAutenticacion } from './interfaces/auth.interface';
 
+const MENSAJE_CEDULA_DUPLICADA =
+  'Ya existe una cuenta con esta cédula o RUC. Inicia sesión con ella.';
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -36,6 +39,13 @@ export class AuthService {
       );
     }
 
+    const cedulaUsada = await this.userRepository.exists({
+      where: { numeroCedula: dto.numeroCedula },
+    });
+    if (cedulaUsada) {
+      throw new ConflictException(MENSAJE_CEDULA_DUPLICADA);
+    }
+
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(dto.password, salt);
 
@@ -52,7 +62,17 @@ export class AuthService {
       fechaConsentimientoLopdp: new Date(),
     });
 
-    await this.userRepository.save(nuevoUsuario);
+    try {
+      await this.userRepository.save(nuevoUsuario);
+    } catch (error) {
+      // Dos registros simultáneos con el mismo correo o cédula: lo detecta el índice único.
+      if ((error as { code?: string }).code === '23505') {
+        throw new ConflictException(
+          'Ya existe una cuenta con este correo electrónico o esta cédula/RUC.',
+        );
+      }
+      throw error;
+    }
 
     const payload = {
       sub: nuevoUsuario.id,

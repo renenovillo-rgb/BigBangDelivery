@@ -40,6 +40,8 @@ export interface Service {
   real?: boolean;
   image?: string;
   seller?: Seller;
+  /** Dónde se presta (servicios reales). A domicilio exige la dirección del comprador. */
+  modality?: 'A_DOMICILIO' | 'PRESENCIAL' | 'VIRTUAL';
 }
 
 export type CoverKind = 'invernadero' | 'campo' | 'icono';

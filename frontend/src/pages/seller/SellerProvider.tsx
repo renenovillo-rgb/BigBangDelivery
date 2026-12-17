@@ -8,6 +8,7 @@ import type {
   Producto,
   SolicitudActualizacionPerfil,
   SolicitudHistoriaProducto,
+  SolicitudServicio,
   SuscripcionVendedor,
   Tienda,
 } from '../../types';
@@ -114,15 +115,17 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
   const [apiSubscription, setApiSubscription] = useState<SuscripcionVendedor | null>(null);
   const [categoriasApi, setCategoriasApi] = useState<CategoriaApi[] | null>(null);
   const [apiOrders, setApiOrders] = useState<Pedido[] | null>(null);
+  const [apiSolicitudes, setApiSolicitudes] = useState<SolicitudServicio[] | null>(null);
 
   const cargarDatosVendedor = useCallback(async () => {
-    const [perfilRes, productosRes, historiasRes, pedidosRes] = await Promise.all([
+    const [perfilRes, productosRes, historiasRes, pedidosRes, solicitudesRes] = await Promise.all([
       sellerApi.getPerfil(),
       sellerApi.getProductos(),
       sellerApi.getHistorias(),
       sellerApi.getPedidos(),
+      sellerApi.getSolicitudes(),
     ]);
-    return { perfilRes, productosRes, historiasRes, pedidosRes };
+    return { perfilRes, productosRes, historiasRes, pedidosRes, solicitudesRes };
   }, []);
 
   // notify cambia de identidad en cada render de la plataforma: se lee desde una ref para que la
@@ -147,15 +150,16 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     setApiSubscription(null);
     setCategoriasApi(null);
     setApiOrders(null);
+    setApiSolicitudes(null);
   }
 
-  // Pedidos nuevos: se consultan cada 30 s mientras el vendedor está en su panel.
+  // Pedidos y solicitudes nuevos: se consultan cada 30 s mientras el vendedor está en su panel.
   useEffect(() => {
     if (!tokenVendedor || !enPanel || cuenta !== 'lista') return;
     const intervalo = setInterval(() => {
-      sellerApi.getPedidos().then((l) => setApiOrders(pedidosParaVista(l))).catch(() => {
-        // Un fallo puntual de red no interrumpe el panel; se reintenta en el siguiente ciclo.
-      });
+      // Un fallo puntual de red no interrumpe el panel; se reintenta en el siguiente ciclo.
+      sellerApi.getPedidos().then((l) => setApiOrders(pedidosParaVista(l))).catch(() => {});
+      sellerApi.getSolicitudes().then(setApiSolicitudes).catch(() => {});
     }, 30_000);
     return () => clearInterval(intervalo);
   }, [tokenVendedor, enPanel, cuenta]);
@@ -180,12 +184,13 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
           setCuenta('sin-tienda');
           return;
         }
-        const { perfilRes, productosRes, historiasRes, pedidosRes } = await cargarDatosVendedor();
+        const { perfilRes, productosRes, historiasRes, pedidosRes, solicitudesRes } = await cargarDatosVendedor();
         if (cancelled) return;
         setApiProfile(perfilRes);
         setApiProducts(productosRes.map(paraVista));
         setApiStories(historiasRes);
         setApiOrders(pedidosParaVista(pedidosRes));
+        setApiSolicitudes(solicitudesRes);
         setCuenta('lista');
       } catch (err) {
         if (cancelled) return;
@@ -289,6 +294,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     storeOpen,
     products,
     orders,
+    serviceRequests: esDemo ? [] : apiSolicitudes ?? [],
     stories,
     changeRequests,
     profileRequests,
@@ -307,11 +313,12 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
         setMiTienda(mi.tienda);
         setApiPlan(mi.plan ?? null);
         setApiSubscription(mi.suscripcion ? suscripcionParaVista(mi.suscripcion) : null);
-        const { perfilRes, productosRes, historiasRes, pedidosRes } = await cargarDatosVendedor();
+        const { perfilRes, productosRes, historiasRes, pedidosRes, solicitudesRes } = await cargarDatosVendedor();
         setApiProfile(perfilRes);
         setApiProducts(productosRes.map(paraVista));
         setApiStories(historiasRes);
         setApiOrders(pedidosParaVista(pedidosRes));
+        setApiSolicitudes(solicitudesRes);
         setCuenta('lista');
         window.scrollTo({ top: 0 });
         notify('¡Listo! Tu tienda fue enviada a revisión. Mientras tanto puedes preparar tus productos.');
@@ -401,6 +408,33 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
           : `Pedido ${order.numeroPedido}: ${step.label.toLowerCase()}.`,
       );
       return true;
+    },
+
+    respondServiceRequest: async (id, accion, datos = {}) => {
+      const solicitud = apiSolicitudes?.find((s) => s.id === id);
+      if (!usarApi() || !solicitud) return false;
+      const n = solicitud.numeroSolicitud;
+      const llamadas = {
+        aceptar: () => sellerApi.aceptarSolicitud(id, datos),
+        rechazar: () => sellerApi.rechazarSolicitud(id, datos.motivo ?? ''),
+        completar: () => sellerApi.completarSolicitud(id),
+        cancelar: () => sellerApi.cancelarSolicitud(id, datos.motivo ?? ''),
+      };
+      const mensajes = {
+        aceptar: `Solicitud ${n} aceptada: el comprador verá tu respuesta.`,
+        rechazar: `Solicitud ${n} rechazada.`,
+        completar: `Solicitud ${n} completada.`,
+        cancelar: `Solicitud ${n} cancelada.`,
+      };
+      try {
+        const actualizada = await llamadas[accion]();
+        setApiSolicitudes((prev) => prev?.map((s) => (s.id === id ? actualizada : s)) ?? prev);
+        notify(mensajes[accion]);
+        return true;
+      } catch (err) {
+        notify(extractNestErrorMessage(err), 'error');
+        return false;
+      }
     },
 
     cancelOrder: (id, motivo) => {
