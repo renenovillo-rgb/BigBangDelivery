@@ -7,6 +7,7 @@ import type {
   AvanzarPedidoOpciones,
   CategoriaApi,
   ConfigurarTiendaPayload,
+  FacturaSri,
   RespuestaSolicitud,
 } from './services/sellerApi';
 import type { Seller } from '../buyer/catalog';
@@ -31,6 +32,7 @@ export interface SellerContextValue {
   tieneSuscripcionReal: boolean;
   settings: SellerSettings;
   storeOpen: boolean;
+  facturas: FacturaSri[];
   products: Producto[];
   orders: Pedido[];
   /** Solicitudes de servicio de la tienda (solo con la API; vacío en modo de ejemplo) */
@@ -71,6 +73,8 @@ export interface SellerContextValue {
     accion: 'aceptar' | 'rechazar' | 'completar' | 'cancelar',
     datos?: RespuestaSolicitud,
   ) => Promise<boolean>;
+
+  refrescarFacturas: () => Promise<void>;
 
   /** Devuelve false si no se pudo guardar (por ejemplo, límite del plan). */
   saveProduct: (form: ProductForm, editingId: string | null, asDraft: boolean) => boolean | Promise<boolean>;

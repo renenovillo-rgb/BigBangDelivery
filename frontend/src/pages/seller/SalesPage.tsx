@@ -3,9 +3,9 @@ import type { FormEvent } from 'react';
 import { AlertTriangle, Download, FilePlus2, FileText, Percent, Plus, Receipt, Trash2, Wallet } from 'lucide-react';
 import { useSeller } from './sellerContext';
 import { Button, Card, Chip, EmptyState, Field, Modal, PageHeading, Pill, SectionTitle, StatCard } from '../../components/ui';
-import { ORDER_STATUS, PAYMENT_LABEL, dateKey, daysFromNow, inputCls, money, prettyStamp, round2 } from '../../components/utils';
+import { ORDER_STATUS, PAYMENT_LABEL, dateKey, daysFromNow, inputCls, money, prettyStamp, round2, stamp } from '../../components/utils';
 import { type TipoIdentificacionSri, CONSUMIDOR_FINAL_ID, CONSUMIDOR_FINAL_MAX_TOTAL, validateSriIdentification } from '../utils/ecuadorIdValidator';
-
+import { sellerApi, type EmitirFacturaPruebaPayload } from './services/sellerApi';
 
 // Marca de orden de bytes para que Excel abra bien las tildes
 const BOM = String.fromCharCode(0xfeff);
@@ -24,7 +24,7 @@ interface DraftLine {
 }
 
 export const SellerSalesPage = () => {
-  const { orders, products, plan, profile, notify } = useSeller();
+  const { orders, facturas, products, plan, profile, notify, refrescarFacturas } = useSeller();
   const [period, setPeriod] = useState<Period>('30');
 
   // Estado del modal de emisión SRI
@@ -36,10 +36,39 @@ export const SellerSalesPage = () => {
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [formError, setFormError] = useState('');
 
+  const [submittingSri, setSubmittingSri] = useState(false);
+  const [downloadingXmlId, setDownloadingXmlId] = useState<string | null>(null);
+
   // Una venta cuenta cuando el pedido fue aceptado y facturado (y no se canceló después)
   const since = period === 'TODO' ? '' : dateKey(daysFromNow(-(Number(period) - 1)));
-  const invoiced = orders
-    .filter((o) => o.numeroFactura && o.estadoPedido !== 'CANCELADO' && o.fechaCreacion.slice(0, 10) >= since)
+
+  // En modo real usa las facturas SRI (01) AUTORIZADAS; en modo demo usa los pedidos con numeroFactura
+  // Solo usa las facturas SRI (01) AUTORIZADAS
+  const invoiced = facturas
+    .filter((f) => {
+      const fecha = dateKey(new Date(f.fechaEmision));
+      return f.tipoComprobante === '01' && f.estadoSri === 'AUTORIZADA' && fecha >= since;
+    })
+    .map((f) => {
+      const pedido = f.pedidoId ? orders.find((o) => o.id === f.pedidoId) : undefined;
+      const total = round2(Number(f.importeTotal));
+      const sub = pedido ? pedido.subtotal : round2(total / 1.15);
+      const montoIva = pedido ? pedido.montoIva : round2(total - sub);
+      return {
+        id: f.id,
+        numeroFactura: f.numeroFactura,
+        numeroPedido: pedido?.numeroPedido ?? 'Directa SRI',
+        fechaCreacion: stamp(new Date(f.fechaEmision)),
+        nombreCliente: f.clienteRazonSocial,
+        identificacionCliente: f.clienteIdentificacion,
+        subtotal: sub,
+        montoIva,
+        costoEnvio: pedido?.costoEnvio ?? 0,
+        total,
+        medioPago: pedido?.medioPago ?? 'efectivo',
+        estadoPedido: pedido?.estadoPedido ?? ('COMPLETADO' as const),
+      };
+    })
     .sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion));
 
   const sum = (pick: (o: (typeof invoiced)[number]) => number) => round2(invoiced.reduce((s, o) => s + pick(o), 0));
@@ -100,18 +129,73 @@ export const SellerSalesPage = () => {
   const idValidationError = identificacion ? validateSriIdentification(tipoId, identificacion) : null;
   const exceedsConsumidorFinal = tipoId === '07' && sriTotal > CONSUMIDOR_FINAL_MAX_TOTAL;
 
-  const submitSri = (e: FormEvent) => {
-    e.preventDefault();
-    const idErr = validateSriIdentification(tipoId, identificacion);
-    if (idErr) { setFormError(idErr); return; }
-    if (!razonSocial.trim()) { setFormError('Ingresa el nombre o razón social del cliente.'); return; }
-    if (!lines.length || sriTotal <= 0) { setFormError('Agrega al menos un producto con cantidad válida.'); return; }
-    if (exceedsConsumidorFinal) {
-      setFormError(`Consumidor Final no puede superar ${money(CONSUMIDOR_FINAL_MAX_TOTAL)} (Art. 217 RLRTI).`);
-      return;
-    }
-    notify(`Validación SRI correcta (${money(sriTotal)}). Comprobante listo para firmar.`);
+  const submitSri = async (e: FormEvent) => {
+  e.preventDefault();
+  const idErr = validateSriIdentification(tipoId, identificacion);
+  if (idErr) { setFormError(idErr); return; }
+  if (!razonSocial.trim()) { setFormError('Ingresa el nombre o razón social del cliente.'); return; }
+  if (!lines.length || sriTotal <= 0) { setFormError('Agrega al menos un producto con cantidad válida.'); return; }
+  if (exceedsConsumidorFinal) {
+    setFormError(`Consumidor Final no puede superar ${money(CONSUMIDOR_FINAL_MAX_TOTAL)} (Art. 217 RLRTI).`);
+    return;
+  }
+
+  const items: EmitirFacturaPruebaPayload['items'] = lines
+    .map((line) => {
+      const prod = products.find((p) => p.id === line.productId);
+      if (!prod) return null;
+      return {
+        codigoPrincipal: prod.id.slice(0, 25),
+        descripcion: prod.nombre.slice(0, 300),
+        cantidad: Number(line.cantidad),
+        precioUnitario: Number(prod.precio),
+        descuento: 0,
+        tarifaIva: ((prod.tarifaIva ?? 15) === 0 ? 0 : 15) as 0 | 15,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+
+  setFormError('');
+  setSubmittingSri(true);
+  try {
+    const res = await sellerApi.emitirFacturaSri({
+      clienteTipoIdentificacion: tipoId,
+      clienteIdentificacion: identificacion.trim(),
+      clienteRazonSocial: razonSocial.trim(),
+      formaPago: medioPago as '01' | '19' | '20',
+      items,
+    });
+    await refrescarFacturas();
+    notify(`Factura ${res.numeroFactura} emitida (${res.estadoSri}).`);
     setSriOpen(false);
+  } catch (err) {
+    setFormError(err instanceof Error ? err.message : 'No se pudo emitir la factura SRI.');
+  } finally {
+    setSubmittingSri(false);
+  }
+  };
+
+  const handleDownloadXml = async (id: string, numeroFactura: string, tipo: '01' | '04') => {
+    setDownloadingXmlId(id);
+    try {
+      const { xml } = await sellerApi.obtenerXmlFacturaSri(id);
+      if (!xml) {
+        notify('Este comprobante aún no tiene XML disponible.', 'error');
+        return;
+      }
+      const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${tipo === '04' ? 'nota-credito' : 'factura'}-${numeroFactura}.xml`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify(`XML descargado (${numeroFactura}).`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al descargar el XML.', 'error');
+    } finally {
+      setDownloadingXmlId(null);
+    }
   };
 
   const exportCsv = () => {
@@ -211,6 +295,81 @@ export const SellerSalesPage = () => {
         <EmptyState icon={Receipt} title="Sin ventas en este periodo" text="Cuando aceptes pedidos y se emitan sus facturas, las verás aquí." />
       )}
 
+      {facturas.length > 0 && (
+        <Card className="overflow-hidden">
+          <div className="border-b border-[#2F3A2F]/10 px-5 py-4 sm:px-6">
+            <SectionTitle>Comprobantes electrónicos (SRI)</SectionTitle>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left text-sm">
+              <thead className="bg-[#DCE8D2]/50 text-xs uppercase tracking-wide text-[#3E5C41]">
+                <tr>
+                  <th className="px-5 py-3">Comprobante</th>
+                  <th className="px-3 py-3">Cliente</th>
+                  <th className="px-3 py-3">Fecha</th>
+                  <th className="px-3 py-3">Estado SRI</th>
+                  <th className="px-5 py-3 text-right">Total</th>
+                  <th className="px-5 py-3 text-right">XML</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#2F3A2F]/10">
+                {facturas.map((f) => {
+                  const esNc = f.tipoComprobante === '04';
+                  const pedido = f.pedidoId ? orders.find((o) => o.id === f.pedidoId) : undefined;
+                  const tone =
+                    f.estadoSri === 'AUTORIZADA'
+                      ? 'green'
+                      : f.estadoSri === 'ANULADA' || f.estadoSri === 'NO_AUTORIZADA'
+                        ? 'red'
+                        : 'amber';
+                  return (
+                    <tr key={f.id} className="transition hover:bg-[#F7F3E8]/60">
+                      <td className="px-5 py-3.5">
+                        <p className="flex items-center gap-1.5 font-mono text-[13px] font-bold text-[#4F6F52]">
+                          <FileText className="h-4 w-4" />
+                          {f.numeroFactura}
+                        </p>
+                        <p className="mt-0.5 text-xs text-[#2F3A2F]/60">
+                          {esNc ? 'Nota de crédito (04)' : 'Factura (01)'}
+                          {pedido ? ` · Pedido #${pedido.numeroPedido}` : ''}
+                        </p>
+                        {f.mensajesError && (
+                          <p className="mt-0.5 text-[11px] text-[#7A3322]">{f.mensajesError}</p>
+                        )}
+                      </td>
+                      <td className="px-3 py-3.5">
+                        <p className="text-[#2F3A2F]">{f.clienteRazonSocial}</p>
+                        <p className="font-mono text-xs text-[#2F3A2F]/50">{f.clienteIdentificacion}</p>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3.5 text-[#2F3A2F]/60">
+                        {prettyStamp(stamp(new Date(f.fechaEmision)))}
+                      </td>
+                      <td className="px-3 py-3.5">
+                        <Pill tone={tone}>{f.estadoSri}</Pill>
+                      </td>
+                      <td className="px-5 py-3.5 text-right font-extrabold text-[#2F3A2F]">
+                        {esNc ? `- ${money(Number(f.importeTotal))}` : money(Number(f.importeTotal))}
+                      </td>
+                      <td className="px-5 py-3.5 text-right">
+                        <button
+                          type="button"
+                          disabled={downloadingXmlId === f.id}
+                          onClick={() => void handleDownloadXml(f.id, f.numeroFactura, f.tipoComprobante)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-[#DCE8D2]/70 px-2.5 py-1.5 text-xs font-bold text-[#3E5C41] transition hover:bg-[#DCE8D2] disabled:opacity-50"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          {downloadingXmlId === f.id ? '…' : 'XML'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
       {sriOpen && (
         <Modal
           wide
@@ -220,8 +379,12 @@ export const SellerSalesPage = () => {
           footer={(
             <>
               <Button variant="secondary" onClick={() => setSriOpen(false)}>Cancelar</Button>
-              <Button type="submit" form="sri-invoice-form" disabled={Boolean(idValidationError) || exceedsConsumidorFinal}>
-                Emitir comprobante
+              <Button
+                type="submit"
+                form="sri-invoice-form"
+                disabled={submittingSri || Boolean(idValidationError) || exceedsConsumidorFinal}
+              >
+                {submittingSri ? 'Emitiendo…' : 'Emitir comprobante'}
               </Button>
             </>
           )}

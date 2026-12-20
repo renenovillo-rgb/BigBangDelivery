@@ -14,7 +14,6 @@ import {
 import { Type } from 'class-transformer';
 import { IsIdentificacionEcuador } from '../../validators/ecuador-id.validator';
 
-
 export class ItemFacturaDto {
   @IsString()
   @IsNotEmpty()

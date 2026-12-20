@@ -27,6 +27,7 @@ import { aplicarFiltroCatalogoPublico } from '../catalogo/catalogo-visibilidad';
 import { CrearPedidoDto } from './dto/crear-pedido.dto';
 import { AvanzarPedidoDto } from './dto/gestion-pedido.dto';
 import { reponerStock } from './inventario';
+import { SriService } from '../seller/sri/services/sri.service';
 
 /** Envío por tienda: gratis desde este subtotal (sin IVA, antes del descuento). */
 export const ENVIO_GRATIS_DESDE = 20;
@@ -64,6 +65,7 @@ export class PedidosService {
     private readonly dataSource: DataSource,
     @InjectRepository(Pedido) private readonly pedidoRepo: Repository<Pedido>,
     @InjectRepository(Tienda) private readonly tiendaRepo: Repository<Tienda>,
+    private readonly sriService: SriService,
   ) {}
 
   // ───────────────────────── Comprador ─────────────────────────
@@ -317,7 +319,7 @@ export class PedidosService {
       );
     }
 
-    return this.dataSource.transaction(async (manager) => {
+    const { pedido, detalles } = await this.dataSource.transaction(async (manager) => {
       const pedido = await manager.findOne(Pedido, {
         where: { id, tiendaId: tienda.id },
         lock: { mode: 'pessimistic_write' },
@@ -355,8 +357,33 @@ export class PedidosService {
 
       pedido.items = await manager.find(DetallePedido, { where: { pedidoId: id } });
       pedido.tienda = tienda;
-      return this.aVista(pedido);
+      return { pedido, detalles: pedido.items };
     });
+
+    const emisorFacturaCliente: EmisorFacturaCliente = /^\d{13}$/.test(tienda.ruc ?? '')
+      ? 'COMERCIO'
+      : 'PLATAFORMA_TERCEROS';
+
+    let facturaSri = null;
+    if (dto.estado === 'CONFIRMADO' && emisorFacturaCliente === 'PLATAFORMA_TERCEROS') {
+      try {
+        const resp = await this.sriService.emitirDesdePedido(usuarioId, pedido, detalles);
+        facturaSri = resp.factura;
+      } catch (error){
+        console.error(
+          `Error al emitri factura SRI para el pedido ${pedido.numeroPedido}:`,
+          error,
+        );
+        // Si el SRI falla temporalmente, el pedido igual queda confirmado
+        // y la factura se puede emitir luego desde Ventas y facturas.
+      }
+    }
+
+    return {
+      ...this.aVista(pedido),
+      emisorFacturaCliente,
+      ...(facturaSri ? { facturaSri } : {}),
+    };
   }
 
   async cancelarComoVendedor(usuarioId: string, id: string, motivo: string) {
@@ -445,41 +472,66 @@ export class PedidosService {
     permitidos: EstadoPedido[],
     mensajeNoPermitido: string,
   ) {
-    return this.dataSource.transaction(async (manager) => {
-      const pedido = await manager.findOne(Pedido, {
-        where: { id, ...alcance },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!pedido) throw new NotFoundException('Pedido no encontrado.');
-      if (pedido.estadoPedido === 'CANCELADO') {
-        throw new ConflictException('El pedido ya está cancelado.');
+    const { pedido, estadoPrevio, motivoLimpio } = await this.dataSource.transaction(
+      async (manager) => {
+        const pedido = await manager.findOne(Pedido, {
+          where: { id, ...alcance },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!pedido) throw new NotFoundException('Pedido no encontrado.');
+        if (pedido.estadoPedido === 'CANCELADO') {
+          throw new ConflictException('El pedido ya está cancelado.');
+        }
+        if (!permitidos.includes(pedido.estadoPedido)) {
+          throw new ConflictException(mensajeNoPermitido);
+        }
+
+        const estadoPrevio = pedido.estadoPedido;
+        const motivoLimpio = motivo?.trim() || null;
+        const historialActual = this.historialBase(pedido);
+        historialActual.push({
+          estado: 'CANCELADO',
+          fecha: new Date().toISOString(),
+          actor: por,
+          ...(motivoLimpio ? { nota: motivoLimpio } : {}),
+        });
+
+        pedido.estadoPedido = 'CANCELADO';
+        pedido.canceladoPor = por;
+        pedido.motivoCancelacion = motivoLimpio;
+        pedido.historialEstados = historialActual;
+        await manager.save(pedido);
+
+        const detalles = await manager.find(DetallePedido, { where: { pedidoId: id } });
+        await reponerStock(manager, detalles);
+        pedido.items = detalles;
+        // No se carga con la consulta bloqueada: FOR UPDATE no admite el lado opcional de un JOIN.
+        pedido.tienda = (await manager.findOne(Tienda, { where: { id: pedido.tiendaId } }))!;
+        return { pedido, estadoPrevio, motivoLimpio };
+      },
+    );
+
+    // Fuera de la transacción para que un fallo del SRI no revierta la cancelación ni el stock
+    let notaCreditoSri = null;
+    if (['CONFIRMADO', 'EN_PREPARACION', 'LISTO'].includes(estadoPrevio)) {
+      try {
+        const respNc = await this.sriService.emitirNotaCreditoDesdePedido(
+          pedido,
+          motivoLimpio ?? 'Cancelación de pedido',
+        );
+        notaCreditoSri = respNc?.factura ?? null;
+      } catch (error) {
+        console.error(
+          `Error al emitir Nota de Crédito SRI para el pedido ${pedido.numeroPedido}:`,
+          error,
+        );
       }
-      if (!permitidos.includes(pedido.estadoPedido)) {
-        throw new ConflictException(mensajeNoPermitido);
-      }
+    }
 
-      const motivoLimpio = motivo?.trim() || null;
-      const historialActual = this.historialBase(pedido);
-      historialActual.push({
-        estado: 'CANCELADO',
-        fecha: new Date().toISOString(),
-        actor: por,
-        ...(motivoLimpio ? { nota: motivoLimpio } : {}),
-      });
-
-      pedido.estadoPedido = 'CANCELADO';
-      pedido.canceladoPor = por;
-      pedido.motivoCancelacion = motivoLimpio;
-      pedido.historialEstados = historialActual;
-      await manager.save(pedido);
-
-      const detalles = await manager.find(DetallePedido, { where: { pedidoId: id } });
-      await reponerStock(manager, detalles);
-      pedido.items = detalles;
-      // No se carga con la consulta bloqueada: FOR UPDATE no admite el lado opcional de un JOIN.
-      pedido.tienda = (await manager.findOne(Tienda, { where: { id: pedido.tiendaId } }))!;
-      return this.aVista(pedido);
-    });
+    return {
+      ...this.aVista(pedido),
+      ...(notaCreditoSri ? { notaCreditoSri } : {}),
+    };
   }
 
   private async tiendaDelVendedor(usuarioId: string): Promise<Tienda> {
@@ -590,4 +642,5 @@ export class PedidosService {
       })),
     };
   }
+
 }
