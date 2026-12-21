@@ -1,0 +1,67 @@
+name: Deploy a Vercel y Render
+
+# Publica la app en cada push a main:
+# - Backend: avisa a Render con su deploy hook (Render compila main y aplica las migraciones al arrancar).
+# - Frontend: compila y publica en el proyecto de Vercel con su CLI.
+# No usa las apps de GitHub de Vercel ni de Render (el repo está en una cuenta personal).
+# Secretos necesarios (Settings → Secrets and variables → Actions):
+#   VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID, RENDER_DEPLOY_HOOK_URL
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-cloud
+  cancel-in-progress: false
+
+jobs:
+  backend:
+    name: Backend (Render)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pedir a Render que publique main
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "::error::Falta el secreto RENDER_DEPLOY_HOOK_URL"; exit 1
+          fi
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL" -o /dev/null
+          echo "Render recibió el pedido de publicación."
+
+  frontend:
+    name: Frontend (Vercel)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      # Vercel sirve la app en la raíz (GitHub Pages usa /BigBangDelivery/).
+      BASE_PATH: /
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Revisar secretos
+        run: |
+          for s in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            if [ -z "${!s}" ]; then echo "::error::Falta el secreto $s"; exit 1; fi
+          done
+      - run: npm install --global vercel@latest
+      - name: Traer la configuración del proyecto (incluye VITE_API_URL)
+        run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+      - name: Compilar
+        run: vercel build --prod --token="$VERCEL_TOKEN"
+      - name: Publicar
+        run: vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"
