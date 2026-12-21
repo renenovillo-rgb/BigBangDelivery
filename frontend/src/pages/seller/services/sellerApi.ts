@@ -60,6 +60,25 @@ export interface CreateProfileChangePayload {
   justificacion: string;
 }
 
+export interface ItemFacturaSriPayload {
+  codigoPrincipal: string;
+  descripcion: string;
+  cantidad: number;
+  precioUnitario: number;
+  descuento?: number;
+  tarifaIva?: 0 | 15;
+}
+
+export interface EmitirFacturaPruebaPayload {
+  clienteTipoIdentificacion: '04' | '05' | '06' | '07';
+  clienteIdentificacion: string;
+  clienteRazonSocial: string;
+  clienteEmail?: string;
+  clienteDireccion?: string;
+  formaPago?: '01' | '19' | '20';
+  items: ItemFacturaSriPayload[];
+}
+
 /** Solo conserva URLs http/https válidas; devuelve undefined si está vacía o es Base64. */
 function sanitizeHttpUrl(url?: string): string | undefined {
   const clean = url?.trim();
@@ -170,9 +189,64 @@ export interface ConfigurarTiendaPayload {
   contribuyenteRimpe?: boolean;
 }
 
+/** Comprobante electrónico real devuelto por GET /api/sri/facturas. */
+export interface FacturaSri {
+  id: string;
+  pedidoId: string | null;
+  tipoComprobante: '01' | '04';
+  facturaModificadaId: string | null;
+  mensajesError: string | null;
+  numeroFactura: string;
+  claveAcceso: string;
+  estadoSri: 'PENDIENTE' | 'FIRMADA' | 'RECIBIDA' | 'AUTORIZADA' | 'DEVUELTA' | 'NO_AUTORIZADA' | 'ANULADA';
+  clienteRazonSocial: string;
+  clienteIdentificacion: string;
+  importeTotal: string; // TypeORM devuelve decimal como string (ej. "11.50")
+  fechaEmision: string;
+  fechaAutorizacion: string | null;
+}
+
 export const sellerApi = {
   // --- TIENDA (configuración inicial) ---
   getMiTienda: () => request<MiTienda>('/vendedor/tienda'),
+
+  // --- FACTURAS Y NOTAS DE CRÉDITO SRI ---
+  getFacturasSri: () => request<FacturaSri[]>('/sri/facturas'),
+
+  emitirFacturaSri: (dto: EmitirFacturaPruebaPayload) =>
+    request<FacturaSri>('/sri/facturas/emitir-prueba', {
+      method: 'POST',
+      body: JSON.stringify(dto),
+    }),
+
+  obtenerXmlFacturaSri: async (id: string): Promise<{ xml: string; numeroFactura?: string }> => {
+    const response = await fetch(`${API_BASE_URL}/sri/facturas/${id}/xml`, {
+      headers: getAuthHeaders(),
+    });
+    if (!response.ok) {
+      let errorBody: unknown = null;
+      try {
+        errorBody = await response.json();
+      } catch {
+        // Sin cuerpo JSON
+      }
+      throw new Error(extractNestErrorMessage(errorBody, `Error ${response.status} al obtener XML.`));
+    }
+    const contentType = response.headers.get('content-type') ?? '';
+    if (contentType.includes('application/json')) {
+      const data = (await response.json()) as {
+        xmlAutorizado?: string | null;
+        xmlGenerado?: string | null;
+        xml?: string | null;
+        numeroFactura?: string;
+      };
+      return {
+        xml: data.xmlAutorizado ?? data.xmlGenerado ?? data.xml ?? '',
+        numeroFactura: data.numeroFactura,
+      };
+    }
+    return { xml: await response.text() };
+  },
 
   /** Interruptor "Tienda abierta". */
   cambiarApertura: (abierta: boolean) =>

@@ -17,10 +17,11 @@ export enum EstadoComprobanteSri {
   AUTORIZADA = 'AUTORIZADA',
   DEVUELTA = 'DEVUELTA',
   NO_AUTORIZADA = 'NO_AUTORIZADA',
+  ANULADA = 'ANULADA'
 }
 
 @Entity('facturas_sri')
-@Index(['vendedorId', 'secuencial'], { unique: true })
+@Index(['vendedorId', 'secuencial', 'tipoComprobante'], { unique: true })
 export class FacturaSriEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -35,6 +36,12 @@ export class FacturaSriEntity {
   // Opcional por ahora; se enlazará al UUID del pedido cuando se integre el módulo comprador
   @Column({ name: 'pedido_id', type: 'uuid', nullable: true })
   pedidoId: string | null;
+
+  @Column({name: 'tipo_comprobante', type: 'varchar', length: 2, default: '01'})
+  tipoComprobante: string; //01=factura, 04=nota credito
+
+  @Column({name:'factura_modificada_id', type: 'uuid', nullable:true})
+  facturaModificadaId:string | null;
 
   // Secuencial de 9 dígitos por tienda (ej. "000000001")
   @Column({ type: 'varchar', length: 9 })

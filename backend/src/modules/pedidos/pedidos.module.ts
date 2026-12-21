@@ -8,6 +8,7 @@ import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity'
 import { PlanSuscripcion } from '../../entities/plan-suscripcion.entity';
 import { PedidosService } from './pedidos.service';
 import { CompradorPedidosController, VendedorPedidosController } from './pedidos.controller';
+import { SriModule } from '../seller/sri/sri.module';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { CompradorPedidosController, VendedorPedidosController } from './pedidos
       SuscripcionVendedor,
       PlanSuscripcion,
     ]),
+    SriModule
   ],
   controllers: [CompradorPedidosController, VendedorPedidosController],
   providers: [PedidosService],

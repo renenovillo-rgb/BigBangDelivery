@@ -14,6 +14,8 @@ import { SriXmlSignerService } from './sri-xml-signer.service';
 import { SriSoapClientService } from './sri-soap-client.service';
 import { EmitirFacturaPruebaDto } from '../dto/emitir-factura-prueba.dto';
 import { PerfilVendedorEntity } from '../../entities/perfil-vendedor.entity';
+import { Pedido } from '../../../../entities/pedido.entity';
+import { DetallePedido } from '../../../../entities/detalle-pedido.entity';
 
 @Injectable()
 export class SriService {
@@ -37,17 +39,20 @@ export class SriService {
     return perfil;
   }
 
-  private async obtenerSiguienteSecuencial(vendedorId: string): Promise<string> {
-    const ultimaFactura = await this.facturaRepo.findOne({
-      where: { vendedorId },
+  private async obtenerSiguienteSecuencial(
+    vendedorId: string,
+    tipoComprobante: '01' | '04' = '01',
+  ): Promise<string> {
+    const ultimo = await this.facturaRepo.findOne({
+      where: { vendedorId, tipoComprobante },
       order: { secuencial: 'DESC' },
     });
 
-    const siguienteNumero = ultimaFactura ? Number(ultimaFactura.secuencial) + 1 : 1;
+    const siguienteNumero = ultimo ? Number(ultimo.secuencial) + 1 : 1;
     return String(siguienteNumero).padStart(9, '0');
   }
 
-  async emitirFacturaPrueba(usuarioId: string, dto: EmitirFacturaPruebaDto) {
+  async emitirFacturaPrueba(usuarioId: string, dto: EmitirFacturaPruebaDto, pedido?: string) {
     if (!dto.items || dto.items.length === 0) {
       throw new BadRequestException('La factura debe contener al menos un ítem.');
     }
@@ -98,7 +103,7 @@ export class SriService {
     if (modoSimulacion) {
       const facturaSimulada = this.facturaRepo.create({
         vendedorId: vendedor.id,
-        pedidoId: null,
+        pedidoId: pedido ?? null,
         secuencial,
         numeroFactura,
         claveAcceso,
@@ -131,7 +136,7 @@ export class SriService {
 
     const factura = this.facturaRepo.create({
       vendedorId: vendedor.id,
-      pedidoId: null,
+      pedidoId: pedido ?? null,
       secuencial,
       numeroFactura,
       claveAcceso,
@@ -212,6 +217,7 @@ export class SriService {
       mensaje,
       factura: {
         id: factura.id,
+        pedidoId: factura.pedidoId,
         numeroFactura: factura.numeroFactura,
         claveAcceso: factura.claveAcceso,
         estadoSri: factura.estadoSri,
@@ -226,12 +232,24 @@ export class SriService {
     };
   }
 
+  private detectarTipoIdentificacion(identificacion: string): '04' | '05' | '06' | '07' {
+    const id = (identificacion ?? '').trim();
+    if (id === '9999999999999') return '07';
+    if (/^\d{13}$/.test(id)) return '04';
+    if (/^\d{10}$/.test(id)) return '05';
+    return '06'; // Pasaporte / otro
+  }
+
   async listarFacturas(usuarioId: string) {
     const vendedor = await this.getVendedorAutenticado(usuarioId);
     return this.facturaRepo.find({
       where: { vendedorId: vendedor.id },
       select: {
         id: true,
+        pedidoId: true,
+        tipoComprobante: true,
+        facturaModificadaId: true,
+        mensajesError: true,
         numeroFactura: true,
         claveAcceso: true,
         estadoSri: true,
@@ -263,5 +281,136 @@ export class SriService {
       estadoSri: factura.estadoSri,
       xml: factura.xmlAutorizado || factura.xmlGenerado,
     };
+  }
+
+  /**
+   * Emite la factura electrónica SRI automáticamente a partir de un pedido aceptado.
+   * Es idempotente: si ya existe una factura asociada a `pedido.id`, no vuelve a emitirla.
+   */
+  async emitirDesdePedido(
+    usuarioId: string,
+    pedido: Pedido,
+    detalles: DetallePedido[],
+  ) {
+    const existente = await this.facturaRepo.findOne({
+      where: { pedidoId: pedido.id },
+    });
+    if (existente) {
+      return this.formatearRespuestaFactura(
+        existente,
+        this.configService.get<string>('SRI_MODO_SIMULACION') !== 'false',
+        'El pedido ya tiene una factura SRI asociada.',
+      );
+    }
+
+    const dto: EmitirFacturaPruebaDto = {
+        clienteTipoIdentificacion: this.detectarTipoIdentificacion(pedido.identificacionCliente),
+        clienteIdentificacion: pedido.identificacionCliente,
+        clienteRazonSocial: pedido.nombreCliente,
+        clienteEmail: pedido.emailCliente ?? undefined,
+        formaPago: pedido.medioPago === 'transferencia' ? '20' : '01',
+        items: detalles.map((d) => ({
+        codigoPrincipal: d.productoId ?? d.id,
+        descripcion: d.nombreProducto,
+        cantidad: Number(d.cantidad),
+        precioUnitario: Number(d.precioUnitario),
+        tarifaIva: Number(d.tarifaIva) === 15 ? 15 : 0,
+      })),
+    };
+
+    return this.emitirFacturaPrueba(usuarioId, dto, pedido.id);
+  }
+
+  async emitirNotaCreditoDesdePedido(pedido: Pedido, motivo: string) {
+    // 1. Buscar la factura original autorizada de este pedido
+    const original = await this.facturaRepo.findOne({
+      where: {
+        pedidoId: pedido.id,
+        tipoComprobante: '01',
+        estadoSri: EstadoComprobanteSri.AUTORIZADA,
+      },
+      relations: { vendedor: true },
+    });
+
+    // Si el pedido no tenía factura emitida (ej. COMERCIO o estaba en PENDIENTE), no hace nada
+    if (!original) return null;
+
+    // 2. Idempotencia: si ya existe una Nota de Crédito para esta factura, no duplicar
+    const ncExistente = await this.facturaRepo.findOne({
+      where: {
+        tipoComprobante: '04',
+        facturaModificadaId: original.id,
+      },
+    });
+    if (ncExistente) {
+      return this.formatearRespuestaFactura(
+        ncExistente,
+        this.configService.get<string>('SRI_MODO_SIMULACION') !== 'false',
+        'El pedido ya tiene una Nota de Crédito registrada.',
+      );
+    }
+
+    const vendedor = original.vendedor;
+    const fechaEmision = new Date();
+    const ambiente: '1' | '2' =
+      this.configService.get<string>('SRI_AMBIENTE') === '2' ? '2' : '1';
+    const modoSimulacion =
+      this.configService.get<string>('SRI_MODO_SIMULACION') !== 'false';
+
+    const secuencial = await this.obtenerSiguienteSecuencial(vendedor.id, '04');
+    const estab = vendedor.establecimiento.padStart(3, '0');
+    const ptoEmi = vendedor.puntoEmision.padStart(3, '0');
+    const numeroNotaCredito = `${estab}-${ptoEmi}-${secuencial}`;
+
+    const claveAcceso = this.keyGenerator.generarClaveAcceso({
+      fechaEmision,
+      tipoComprobante: '04',
+      rucEmisor: vendedor.identificacionFiscal,
+      ambiente,
+      establecimiento: estab,
+      puntoEmision: ptoEmi,
+      secuencial,
+    });
+
+    const xmlPlaceholder = `<notaCredito id="comprobante" version="1.1.0"><infoNotaCredito><codDocModificado>01</codDocModificado><numDocModificado>${original.numeroFactura}</numDocModificado><motivo>${motivo}</motivo></infoNotaCredito></notaCredito>`;
+
+    const notaCredito = this.facturaRepo.create({
+      vendedorId: vendedor.id,
+      pedidoId: pedido.id,
+      tipoComprobante: '04',
+      facturaModificadaId: original.id,
+      secuencial,
+      numeroFactura: numeroNotaCredito,
+      claveAcceso,
+      ambiente,
+      estadoSri: EstadoComprobanteSri.AUTORIZADA,
+      clienteTipoIdentificacion: original.clienteTipoIdentificacion,
+      clienteIdentificacion: original.clienteIdentificacion,
+      clienteRazonSocial: original.clienteRazonSocial,
+      clienteEmail: original.clienteEmail,
+      subtotalSinImpuestos: original.subtotalSinImpuestos,
+      subtotalIva15: original.subtotalIva15,
+      valorIva: original.valorIva,
+      importeTotal: original.importeTotal,
+      xmlGenerado: xmlPlaceholder,
+      xmlAutorizado: modoSimulacion ? xmlPlaceholder : null,
+      fechaAutorizacion: modoSimulacion ? new Date() : null,
+      mensajesError: motivo,
+    });
+
+    const ncGuardada = await this.facturaRepo.save(notaCredito);
+
+    // 3. Marcar la factura original como ANULADA dejando constancia del motivo
+    original.estadoSri = EstadoComprobanteSri.ANULADA;
+    original.mensajesError = `Anulada por Nota de Crédito ${numeroNotaCredito}. Motivo: ${motivo}`;
+    await this.facturaRepo.save(original);
+
+    return this.formatearRespuestaFactura(
+      ncGuardada,
+      modoSimulacion,
+      modoSimulacion
+        ? `Nota de Crédito ${numeroNotaCredito} generada en modo simulación.`
+        : `Nota de Crédito ${numeroNotaCredito} registrada.`,
+    );
   }
 }
