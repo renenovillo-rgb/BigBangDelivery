@@ -9,7 +9,7 @@ name: Deploy a Vercel y Render
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/deploy-actions] # TEMPORAL: quitar antes del merge
   workflow_dispatch:
 
 permissions:
