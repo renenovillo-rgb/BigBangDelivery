@@ -20,13 +20,27 @@ Se configura una sola vez y toma unos 30 minutos. Sigue los pasos en orden: cada
 | Backend | https://bigban-api.onrender.com/api | Servicio `bigban-api` en Render (Virginia, plan gratis) |
 | Base de datos | Supabase, proyecto `bigban` (us-east-1) | Data API cerrada |
 
-Por ahora se publicó sin conectar GitHub: Render desde la URL pública del repo y Vercel desde la CLI. **No se actualizan solos con cada push** hasta conectar el repositorio (ver "Conectar GitHub").
+Se publican solos con cada push a `main` (ver "Publicación automática").
 
-## Conectar GitHub (requiere al dueño del repositorio)
+## Publicación automática (GitHub Actions)
 
-1. **Vercel:** proyecto `bigban` → **Settings → Git → Connect Git Repository** → `renenovillo-rgb/BigBangDelivery`. Si no aparece, el dueño debe aprobar la app de Vercel para ese repositorio (**Configure GitHub App**). Luego, en **Settings → Build and Deployment**, poner **Root Directory** en `frontend`.
-2. **Render:** servicio `bigban-api` → **Settings → Repository** → conectar la cuenta de GitHub con acceso al repo y activar **Auto-Deploy** en `main`. Igual que con Vercel, el dueño aprueba la app de Render para el repositorio.
-3. Hacer un push a `main` y comprobar que ambos se publican solos.
+Cada push a `main` publica todo solo con el flujo [`.github/workflows/deploy-cloud.yml`](../.github/workflows/deploy-cloud.yml):
+
+- **Backend:** llama al *deploy hook* de Render, que compila `main` y aplica las migraciones al arrancar.
+- **Frontend:** compila y publica en el proyecto `bigban` de Vercel con su CLI.
+
+No usamos las apps de GitHub de Vercel ni de Render: el repositorio está en una cuenta personal y esas apps solo las puede usar su dueño.
+
+El flujo necesita 4 secretos en **Settings → Secrets and variables → Actions** (solo el dueño del repo puede verlos o cambiarlos):
+
+| Secreto | De dónde sale |
+|---|---|
+| `VERCEL_TOKEN` | Vercel → Account Settings → Tokens (cuenta dueña del proyecto `bigban`) |
+| `VERCEL_ORG_ID` | `orgId` en `frontend/.vercel/project.json` tras `npx vercel link` |
+| `VERCEL_PROJECT_ID` | `projectId` en ese mismo archivo |
+| `RENDER_DEPLOY_HOOK_URL` | Render → servicio `bigban-api` → Settings → Deploy Hook |
+
+Para publicar a mano sin push: **Actions → Deploy a Vercel y Render → Run workflow**. Si el flujo falla por un secreto que falta, el error dice cuál.
 
 ## 0. Antes de empezar
 
