@@ -12,6 +12,22 @@ Se configura una sola vez y toma unos 30 minutos. Sigue los pasos en orden: cada
 
 > **Contraseñas:** se escriben solo en los paneles de Supabase, Render y Vercel. Nunca en el código, en un commit ni en el chat del equipo.
 
+## Dónde está publicado
+
+| Pieza | Dirección | Notas |
+|---|---|---|
+| App | https://bigban-one.vercel.app | Proyecto `bigban` en Vercel |
+| Backend | https://bigban-api.onrender.com/api | Servicio `bigban-api` en Render (Virginia, plan gratis) |
+| Base de datos | Supabase, proyecto `bigban` (us-east-1) | Data API cerrada |
+
+Por ahora se publicó sin conectar GitHub: Render desde la URL pública del repo y Vercel desde la CLI. **No se actualizan solos con cada push** hasta conectar el repositorio (ver "Conectar GitHub").
+
+## Conectar GitHub (requiere al dueño del repositorio)
+
+1. **Vercel:** proyecto `bigban` → **Settings → Git → Connect Git Repository** → `renenovillo-rgb/BigBangDelivery`. Si no aparece, el dueño debe aprobar la app de Vercel para ese repositorio (**Configure GitHub App**). Luego, en **Settings → Build and Deployment**, poner **Root Directory** en `frontend`.
+2. **Render:** servicio `bigban-api` → **Settings → Repository** → conectar la cuenta de GitHub con acceso al repo y activar **Auto-Deploy** en `main`. Igual que con Vercel, el dueño aprueba la app de Render para el repositorio.
+3. Hacer un push a `main` y comprobar que ambos se publican solos.
+
 ## 0. Antes de empezar
 
 - **Sin acceso al repositorio todavía:** Render puede publicar desde la URL pública del repo (opción *Public Git Repository*) y Vercel desde tu computadora (`npx vercel deploy --prod` en `frontend`). Funcionan igual, solo que no se actualizan solos con cada push hasta conectar GitHub.
