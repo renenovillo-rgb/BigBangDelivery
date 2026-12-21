@@ -12,7 +12,25 @@ Se configura una sola vez y toma unos 30 minutos. Sigue los pasos en orden: cada
 
 > **Contraseñas:** se escriben solo en los paneles de Supabase, Render y Vercel. Nunca en el código, en un commit ni en el chat del equipo.
 
+## Dónde está publicado
+
+| Pieza | Dirección | Notas |
+|---|---|---|
+| App | https://bigban-one.vercel.app | Proyecto `bigban` en Vercel |
+| Backend | https://bigban-api.onrender.com/api | Servicio `bigban-api` en Render (Virginia, plan gratis) |
+| Base de datos | Supabase, proyecto `bigban` (us-east-1) | Data API cerrada |
+
+Por ahora se publicó sin conectar GitHub: Render desde la URL pública del repo y Vercel desde la CLI. **No se actualizan solos con cada push** hasta conectar el repositorio (ver "Conectar GitHub").
+
+## Conectar GitHub (requiere al dueño del repositorio)
+
+1. **Vercel:** proyecto `bigban` → **Settings → Git → Connect Git Repository** → `renenovillo-rgb/BigBangDelivery`. Si no aparece, el dueño debe aprobar la app de Vercel para ese repositorio (**Configure GitHub App**). Luego, en **Settings → Build and Deployment**, poner **Root Directory** en `frontend`.
+2. **Render:** servicio `bigban-api` → **Settings → Repository** → conectar la cuenta de GitHub con acceso al repo y activar **Auto-Deploy** en `main`. Igual que con Vercel, el dueño aprueba la app de Render para el repositorio.
+3. Hacer un push a `main` y comprobar que ambos se publican solos.
+
 ## 0. Antes de empezar
+
+- **Sin acceso al repositorio todavía:** Render puede publicar desde la URL pública del repo (opción *Public Git Repository*) y Vercel desde tu computadora (`npx vercel deploy --prod` en `frontend`). Funcionan igual, solo que no se actualizan solos con cada push hasta conectar GitHub.
 
 - Una cuenta de GitHub con acceso al código. Si no eres dueño del repositorio, haz un **fork** a tu cuenta y conecta Vercel y Render a tu fork. Para publicar cambios nuevos de `main`, presiona **Sync fork** en GitHub; Vercel y Render se actualizan solos.
 - Cuentas en [supabase.com](https://supabase.com), [render.com](https://render.com) y [vercel.com](https://vercel.com) (puedes entrar con GitHub).
@@ -24,11 +42,12 @@ Se configura una sola vez y toma unos 30 minutos. Sigue los pasos en orden: cada
 2. En **Database Password** usa el botón para generar una contraseña y guárdala. Si la escribes tú, usa solo letras y números: los símbolos (`@`, `#`, `/`…) rompen la cadena de conexión.
 3. Cuando el proyecto esté listo, presiona **Connect** (arriba) y copia la cadena del **Session pooler**. Tiene esta forma:
    ```
-   postgresql://postgres.abcdefghijkl:[YOUR-PASSWORD]@aws-0-us-east-1.pooler.supabase.com:5432/postgres
+   postgresql://postgres.abcdefghijkl:[YOUR-PASSWORD]@aws-2-us-east-1.pooler.supabase.com:5432/postgres
    ```
    Reemplaza `[YOUR-PASSWORD]` por la contraseña del paso 2. Esta cadena completa es el **`DB_URL`**.
    - Usa el **Session pooler**, no la conexión directa (*Direct connection*): la directa solo funciona por IPv6 y Render no la soporta.
-4. **Desactiva la Data API.** Supabase publica por defecto las tablas por una API propia. Nosotros no la usamos (todo pasa por nuestro backend) y dejarla activa expondría tablas como `usuarios`. En la configuración del proyecto, sección **Data API**, desactiva **Enable Data API**.
+   - Copia el servidor tal como aparece (`aws-0`, `aws-1`, `aws-2`…): cambia según el proyecto. Con uno equivocado el error es `tenant/user ... not found`.
+4. **Cierra la Data API (obligatorio).** Supabase publica por defecto las tablas por una API propia, que se puede usar con la clave pública del proyecto. Nosotros no la usamos (todo pasa por nuestro backend) y dejarla abierta expone tablas como `usuarios`. Hazlo **después del paso 3** (cuando ya existan las tablas): en el **SQL Editor** de Supabase pega y ejecuta [`supabase-cerrar-data-api.sql`](supabase-cerrar-data-api.sql). También cubre las tablas que creen migraciones futuras.
 
 ## 2. Backend en Render
 
@@ -58,15 +77,23 @@ Se configura una sola vez y toma unos 30 minutos. Sigue los pasos en orden: cada
 4. En **Advanced → Health Check Path** escribe `/api`.
 5. **Create Web Service.** Al arrancar, el backend crea las tablas solo (corre las migraciones pendientes). Cuando termine, abre `https://<tu-servicio>.onrender.com/api`: debe decir `Hello World!`. Esa dirección más `/api` es la **URL del backend**.
 
-## 3. Cuentas de prueba (una sola vez)
+## 3. Tablas y cuentas de prueba (una sola vez)
 
-En modo producción el seed está bloqueado a propósito, así que se corre desde una computadora apuntando a Supabase. En la carpeta `backend`:
+Render crea las tablas solo al arrancar, pero también puedes crearlas antes desde tu computadora. En la carpeta `backend`:
+
+```bash
+NODE_ENV=development DB_SYNCHRONIZE=false DB_URL="<la cadena del paso 1.3>" DB_SSL=true npm run migration:run
+```
+
+En modo producción el seed está bloqueado a propósito, así que se corre desde una computadora apuntando a Supabase:
 
 ```bash
 NODE_ENV=development DB_SYNCHRONIZE=false DB_URL="<la cadena del paso 1.3>" DB_SSL=true SEED_PASSWORD="<una clave de 12 o más caracteres>" npm run seed
 ```
 
 Las variables escritas en el comando tienen prioridad sobre tu `.env` local, así que no toca tu base de tu computadora. Debe terminar con `Seed completed successfully`. Crea `admin@bigban.com`, `vendedor@bigban.com` y `comprador@bigban.com`, las tres con la clave de `SEED_PASSWORD`, y una tienda aprobada con productos. Comparte esa clave con quien vaya a revisar por un canal privado.
+
+Con las tablas creadas, vuelve al paso 1.4 y cierra la Data API.
 
 ## 4. Frontend en Vercel
 
@@ -104,6 +131,7 @@ Abre la dirección de Vercel, entra con `comprador@bigban.com` y haz un pedido. 
 | Síntoma | Causa probable |
 |---|---|
 | Render: `ENETUNREACH` o `getaddrinfo` | Usaste la conexión directa; usa la del **Session pooler** |
+| `tenant/user postgres.xxxx not found` | El servidor del pooler no es el de tu proyecto (`aws-0`, `aws-1`, `aws-2`…): cópialo de **Connect** |
 | Render: `password authentication failed` | Contraseña mal copiada o con símbolos sin codificar en `DB_URL` |
 | Render: `JWT_SECRET no está definido` | Falta la variable `JWT_SECRET` |
 | La página carga pero "No pudimos conectar con el servidor" | `VITE_API_URL` mal escrito (debe terminar en `/api`), o el backend caído (revisa los *Logs* de Render) |
