@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import {
   AlertTriangle,
@@ -16,6 +16,8 @@ import {
   Truck,
   Upload,
   X,
+  AlertOctagon,
+  RotateCcw,
 } from 'lucide-react';
 import type { EstadoPedido, Pedido } from '../../types';
 import { useSeller } from './sellerContext';
@@ -38,6 +40,7 @@ import {
   money,
   prettyStamp,
 } from '../../components/utils';
+import { sellerApi, type PenalizacionVendedor } from './services/sellerApi';
 
 type Filter = 'TODOS' | 'NUEVOS' | 'EN_CURSO' | 'LISTOS' | 'ENTREGADOS' | 'CANCELADOS';
 
@@ -49,6 +52,8 @@ const FILTERS: { id: Filter; label: string; match: EstadoPedido[] }[] = [
   { id: 'ENTREGADOS', label: 'Entregados', match: ['COMPLETADO'] },
   { id: 'CANCELADOS', label: 'Cancelados', match: ['CANCELADO'] },
 ];
+
+
 
 const CANCEL_REASONS = [
   'Sin stock suficiente',
@@ -207,11 +212,56 @@ const TotalsBox = ({ order }: { order: Pedido }) => (
   </div>
 );
 
+const ACCEPT_WINDOW_MS = 30 * 60 * 1000;
+
+function formatCountdown(remainingMs: number): string {
+  if (remainingMs <= 0) return '00:00';
+  const totalSec = Math.floor(remainingMs / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function getOrderRemainingMs(o: Pedido, nowMs: number): number | null {
+  if (o.estadoPedido !== 'PENDIENTE') return null;
+  const raw = o.fechaCreacion.replace(' ', 'T');
+  const hasTz = /[zZ]$|[+-]\d{2}:\d{2}$/.test(raw);
+  const createdMs = new Date(hasTz ? raw : `${raw}Z`).getTime();
+  if (Number.isNaN(createdMs)) return null;
+  return createdMs + ACCEPT_WINDOW_MS - nowMs;
+}
+
+  const PENALIZACION_MOTIVO_LABEL: Record<PenalizacionVendedor['motivo'], string> = {
+    CANCELACION_VENDEDOR: 'Cancelación por vendedor',
+    SIN_RESPUESTA: 'Sin respuesta (30 min)',
+  };
+
+  const PENALIZACION_ESTADO_LABEL: Record<
+    PenalizacionVendedor['estado'],
+    { label: string; tone: 'amber' | 'gray' | 'green' }
+  > = {
+    PENDIENTE_DESCUENTO: { label: 'Pendiente de descuento', tone: 'amber' },
+    APLICADA: { label: 'Aplicada', tone: 'gray' },
+    CONDONADA: { label: 'Condonada', tone: 'green' },
+  };
+
 export const SellerOrdersPage = () => {
-  const { orders, products, confirmOrder, advanceOrder, cancelOrder, cuenta } = useSeller();
+  const {
+    orders,
+    products,
+    confirmOrder,
+    advanceOrder,
+    cancelOrder,
+    cuenta,
+    notify,
+    refrescarFacturas,
+    refrescarPedidos,
+  } = useSeller();
+
   const real = cuenta === 'lista';
   const acceptLabel = real ? 'Aceptar pedido' : 'Aceptar y facturar';
 
+  // --- 1. Estados de filtros y modales ---
   const [filter, setFilter] = useState<Filter>('TODOS');
   const [query, setQuery] = useState('');
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -231,11 +281,76 @@ export const SellerOrdersPage = () => {
   const [reason, setReason] = useState('');
   const [reasonError, setReasonError] = useState(false);
 
+  // Reloj en vivo para la cuenta regresiva de 30 min en pedidos PENDIENTE
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1_000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Penalizaciones / multas del vendedor
+  const [penalizaciones, setPenalizaciones] = useState<PenalizacionVendedor[]>([]);
+  const [totalPendienteMultas, setTotalPendienteMultas] = useState(0);
+  const [penalizacionesOpen, setPenalizacionesOpen] = useState(false);
+
+  useEffect(() => {
+    if (!real) return;
+    sellerApi
+      .getPenalizaciones()
+      .then((res) => {
+        setPenalizaciones(Array.isArray(res?.penalizaciones) ? res.penalizaciones : []);
+        setTotalPendienteMultas(Number(res?.totalPendiente) || 0);
+      })
+      .catch(() => {
+        setPenalizaciones([]);
+        setTotalPendienteMultas(0);
+      });
+  }, [real, orders.length]);
+
+  // Modal de Nota de Crédito SRI (pedidos COMPLETADO con factura)
+  const [creditNoteId, setCreditNoteId] = useState<string | null>(null);
+  const [creditMotivo, setCreditMotivo] = useState('');
+  const [creditError, setCreditError] = useState<string | null>(null);
+  const [submittingCredit, setSubmittingCredit] = useState(false);
+
+  // --- 2. Variables derivadas (siempre después de los useState) ---
   const byId = (id: string | null) => orders.find((o) => o.id === id);
   const detail = byId(detailId);
   const invoice = byId(invoiceId);
   const advancing = byId(advancingId);
   const cancelling = byId(cancelId);
+  const creditOrder = byId(creditNoteId);
+
+  // --- 3. Funciones de Nota de Crédito ---
+  const openCreditNote = (id: string) => {
+    setDetailId(null);
+    setCreditNoteId(id);
+    setCreditMotivo('');
+    setCreditError(null);
+  };
+
+  const submitCreditNote = async () => {
+    if (!creditOrder) return;
+    if (!creditMotivo.trim()) {
+      setCreditError('Indica el motivo de la devolución o nota de crédito.');
+      return;
+    }
+    setCreditError(null);
+    setSubmittingCredit(true);
+    try {
+      await sellerApi.emitirNotaCredito(creditOrder.id, { motivo: creditMotivo.trim() });
+      notify(`Nota de crédito emitida para el pedido #${creditOrder.numeroPedido}.`, 'ok');
+      await refrescarFacturas();
+      await refrescarPedidos(); // ← agrega esto
+      setCreditNoteId(null);
+    } catch (err) {
+      setCreditError(
+        err instanceof Error ? err.message : 'No se pudo emitir la nota de crédito.',
+      );
+    } finally {
+      setSubmittingCredit(false);
+    }
+  };
 
   const countFor = (f: (typeof FILTERS)[number]) =>
     f.id === 'TODOS' ? orders.length : orders.filter((o) => f.match.includes(o.estadoPedido)).length;
@@ -366,6 +481,18 @@ export const SellerOrdersPage = () => {
       <PageHeading
         title="Pedidos"
         subtitle="Acepta las solicitudes, registra notas operativas y adjunta evidencia fotográfica al entregar."
+        action={
+          real && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setPenalizacionesOpen(true)}
+            >
+              <AlertOctagon className="h-4 w-4 text-[#B4533C]" />
+              Multas{penalizaciones.length > 0 ? ` (${penalizaciones.length})` : ''}
+            </Button>
+          )
+        }
       />
 
       <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0 sm:pb-0">
@@ -402,6 +529,7 @@ export const SellerOrdersPage = () => {
           {list.map((o) => {
             const st = ORDER_STATUS[o.estadoPedido];
             const step = NEXT_ORDER_STEP[o.estadoPedido];
+            const remainingMs = getOrderRemainingMs(o, nowMs);
             return (
               <Card key={o.id} className="p-4 sm:p-5">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -416,13 +544,26 @@ export const SellerOrdersPage = () => {
                       <span className="text-xs text-[#2F3A2F]/50">
                         {prettyStamp(o.fechaCreacion)}
                       </span>
-                      {o.estadoPago === 'pagado' ? (
+                      {o.estadoPago === 'reembolsado' ? (
+                        <Pill tone="red" className="!py-0.5 !text-[11px]">
+                          Reembolsado
+                        </Pill>
+                      ) : o.estadoPedido === 'CANCELADO' ? null : o.estadoPago === 'pagado' ? (
                         <Pill tone="green" className="!py-0.5 !text-[11px]">
                           Pagado
                         </Pill>
                       ) : (
                         <Pill tone="amber" className="!py-0.5 !text-[11px]">
                           Cobrar {PAYMENT_LABEL[o.medioPago]?.toLowerCase() ?? ''}
+                        </Pill>
+                      )}
+                      {remainingMs !== null && (
+                        <Pill
+                          tone={remainingMs <= 5 * 60 * 1000 ? 'red' : 'amber'}
+                          icon={Clock}
+                          className="!py-0.5 !text-[11px] font-mono"
+                        >
+                          {remainingMs <= 0 ? 'Por vencer' : `Expira en ${formatCountdown(remainingMs)}`}
                         </Pill>
                       )}
                     </div>
@@ -439,6 +580,14 @@ export const SellerOrdersPage = () => {
                   <Button variant="ghost" size="sm" onClick={() => setDetailId(o.id)}>
                     Ver detalle
                   </Button>
+                  {o.estadoPedido === 'COMPLETADO' &&
+                    Boolean(o.numeroFactura) &&
+                    o.estadoPago?.toLowerCase() !== 'reembolsado' &&
+                    real && (
+                      <Button variant="secondary" size="sm" onClick={() => openCreditNote(o.id)}>
+                        <RotateCcw className="h-4 w-4" /> Nota de crédito
+                      </Button>
+                    )}
                   {o.estadoPedido === 'PENDIENTE' && (
                     <>
                       <Button variant="danger" size="sm" onClick={() => openCancel(o.id)}>
@@ -912,6 +1061,120 @@ export const SellerOrdersPage = () => {
               <p className="rounded-2xl bg-[#F8EBC2]/70 p-3.5 text-xs text-[#6B5410]">
                 Este pedido ya tiene la factura {cancelling.numeroFactura}. Recuerda emitir la nota
                 de crédito correspondiente. El stock volverá a tu inventario.
+              </p>
+            )}
+          </div>
+        </Modal>
+      )}
+      {/* Modal de multas / penalizaciones */}
+      {penalizacionesOpen && (
+        <Modal
+          onClose={() => setPenalizacionesOpen(false)}
+          title="Multas y penalizaciones"
+          subtitle="Penalizaciones registradas por pedidos no atendidos o cancelaciones tardías."
+          footer={<Button onClick={() => setPenalizacionesOpen(false)}>Cerrar</Button>}
+        >
+          {penalizaciones.length === 0 ? (
+            <p className="rounded-2xl bg-[#DCE8D2]/60 p-4 text-sm text-[#3E5C41]">
+              ¡Excelente! No tienes penalizaciones registradas en tu tienda.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between rounded-2xl bg-white p-3.5 text-sm ring-1 ring-black/5">
+                <span className="font-semibold text-[#2F3A2F]">Total pendiente de descuento</span>
+                <span className="text-base font-extrabold text-[#B4533C]">
+                  {money(totalPendienteMultas)}
+                </span>
+              </div>
+
+              <ul className="max-h-80 space-y-2.5 overflow-y-auto">
+                {penalizaciones.map((p) => {
+                  const est = PENALIZACION_ESTADO_LABEL[p.estado];
+                  return (
+                    <li
+                      key={p.id}
+                      className="space-y-1.5 rounded-2xl bg-[#F2D9D0]/45 p-3.5 text-sm text-[#7A3322]"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-bold">
+                            Pedido #{p.numeroPedido} · {PENALIZACION_MOTIVO_LABEL[p.motivo]}
+                          </p>
+                          <p className="mt-0.5 text-[11px] opacity-75">
+                            {formatIsoDateTime(p.fechaCreacion)}
+                          </p>
+                        </div>
+                        <span className="shrink-0 font-extrabold">{money(Number(p.monto))}</span>
+                      </div>
+
+                      {p.detalle && <p className="text-xs leading-snug">{p.detalle}</p>}
+
+                      <div className="pt-0.5">
+                        <Pill tone={est.tone} className="!py-0.5 !text-[11px]">
+                          {est.label}
+                        </Pill>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {/* Modal de Nota de Crédito SRI */}
+      {creditOrder && (
+        <Modal
+          onClose={() => {
+            if (!submittingCredit) setCreditNoteId(null);
+          }}
+          title={`Nota de crédito · #${creditOrder.numeroPedido}`}
+          subtitle={`Factura asociada: ${creditOrder.numeroFactura ?? '—'} · Total: ${money(creditOrder.total)}`}
+          footer={
+            <>
+              <Button
+                variant="secondary"
+                disabled={submittingCredit}
+                onClick={() => setCreditNoteId(null)}
+              >
+                Cancelar
+              </Button>
+              <Button
+                variant="danger"
+                disabled={submittingCredit}
+                onClick={() => void submitCreditNote()}
+              >
+                {submittingCredit && <Loader2 className="h-4 w-4 animate-spin" />}
+                Emitir nota de crédito
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3 pb-2">
+            <p className="rounded-2xl bg-[#F8EBC2]/70 p-3.5 text-xs text-[#6B5410]">
+              Esta acción genera el comprobante electrónico tipo <b>04 (Nota de Crédito)</b> ante el
+              SRI por la devolución de este pedido.
+            </p>
+            <Field label="Motivo de la devolución">
+              <textarea
+                rows={3}
+                maxLength={300}
+                value={creditMotivo}
+                onChange={(e) => {
+                  setCreditMotivo(e.target.value);
+                  setCreditError(null);
+                }}
+                placeholder="Ej: Devolución de producto por inconformidad del cliente."
+                className={`${inputCls} resize-none`}
+              />
+            </Field>
+            {creditError && (
+              <p
+                role="alert"
+                className="rounded-2xl bg-[#F2D9D0] px-4 py-3 text-xs font-semibold text-[#9A3F2A]"
+              >
+                {creditError}
               </p>
             )}
           </div>

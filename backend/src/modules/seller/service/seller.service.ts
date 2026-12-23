@@ -8,7 +8,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Not, Repository } from 'typeorm';
 import { PerfilVendedorEntity } from '../entities/perfil-vendedor.entity';
-import { EstadoProducto, ProductoEntity, TipoItem } from '../entities/product.entity';
+import { EstadoProducto, ModalidadServicio, ProductoEntity, TipoItem } from '../entities/product.entity';
 import { EstadoSolicitud, SolicitudPerfilEntity } from '../entities/solicitud-perfil.entity';
 import { EstadoHistoria, SolicitudHistoriaEntity } from '../entities/solicitud-historia.entity';
 import { CreateProfileRequestDto } from '../dto/create-profile-request.dto';
@@ -21,6 +21,7 @@ import { SuscripcionVendedor } from '../../../entities/suscripcion-vendedor.enti
 import { PlanSuscripcion } from '../../../entities/plan-suscripcion.entity';
 import { User } from '../../users/entities/user.entity';
 import { ConfigurarTiendaDto } from '../dto/configurar-tienda.dto';
+import * as ExcelJS from 'exceljs';
 
 /** Categoría por defecto de los productos sin categoría elegida (no existe en la tabla categorias). */
 const CATEGORIA_GENERAL = 'cat-general';
@@ -481,6 +482,389 @@ export class SellerService {
     // Desactivación lógica para no romper historiales de pedidos o facturas pasadas
     producto.estado = EstadoProducto.DESACTIVADO;
     return this.productoRepo.save(producto);
+  }
+
+  // ==========================================
+  // 2.b CARGA MASIVA DE PRODUCTOS DESDE EXCEL
+  // ==========================================
+
+  private extraerTextoCelda(valor: ExcelJS.CellValue): string {
+    if (valor === null || valor === undefined) return '';
+    if (valor instanceof Date) {
+      return new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'America/Guayaquil',
+      }).format(valor); // YYYY-MM-DD
+    }
+    if (typeof valor === 'object') {
+      if ('text' in valor && valor.text) return String(valor.text).trim();
+      if ('result' in valor && valor.result !== undefined) return String(valor.result).trim();
+      if ('richText' in valor && Array.isArray(valor.richText)) {
+        return valor.richText.map((r: { text: string }) => r.text).join('').trim();
+      }
+    }
+    return String(valor).trim();
+  }
+
+  private parsearNumero(texto: string): number {
+    if (!texto) return NaN;
+    // Soporta "12.50" o "12,50"
+    const normalizado = texto.replace(',', '.');
+    return Number(normalizado);
+  }
+
+  async generarPlantillaProductosExcel(): Promise<Buffer> {
+    const workbook = new ExcelJS.Workbook();
+
+    const aplicarEstiloHeader = (hoja: ExcelJS.Worksheet) => {
+      const headerRow = hoja.getRow(1);
+      headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      headerRow.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FF1F6F43' },
+      };
+    };
+
+    // 1. Hoja Perecibles
+    const hojaPerecibles = workbook.addWorksheet('Perecibles');
+    hojaPerecibles.columns = [
+      { header: 'nombre', key: 'nombre', width: 28 },
+      { header: 'descripcion', key: 'descripcion', width: 38 },
+      { header: 'precio', key: 'precio', width: 12 },
+      { header: 'tarifa_iva', key: 'tarifa_iva', width: 12 },
+      { header: 'categoria', key: 'categoria', width: 22 },
+      { header: 'stock', key: 'stock', width: 10 },
+      { header: 'unidad_medida', key: 'unidad_medida', width: 16 },
+      { header: 'fecha_caducidad', key: 'fecha_caducidad', width: 18 },
+      { header: 'condiciones_almacenamiento', key: 'condiciones_almacenamiento', width: 30 },
+      { header: 'imagen_url', key: 'imagen_url', width: 30 },
+    ];
+    aplicarEstiloHeader(hojaPerecibles);
+    hojaPerecibles.addRow({
+      nombre: 'Yogurt artesanal de mora',
+      descripcion: 'Yogurt natural endulzado con panela, presentación 500 ml.',
+      precio: 3.5,
+      tarifa_iva: 0,
+      categoria: '',
+      stock: 20,
+      unidad_medida: 'botella',
+      fecha_caducidad: '2027-01-30',
+      condiciones_almacenamiento: 'Mantener refrigerado entre 2°C y 6°C',
+      imagen_url: '',
+      borrador: 'SI',
+    });
+
+    // 2. Hoja No_Perecibles
+    const hojaNoPerecibles = workbook.addWorksheet('No_Perecibles');
+    hojaNoPerecibles.columns = [
+      { header: 'nombre', key: 'nombre', width: 28 },
+      { header: 'descripcion', key: 'descripcion', width: 38 },
+      { header: 'precio', key: 'precio', width: 12 },
+      { header: 'tarifa_iva', key: 'tarifa_iva', width: 12 },
+      { header: 'categoria', key: 'categoria', width: 22 },
+      { header: 'stock', key: 'stock', width: 10 },
+      { header: 'unidad_medida', key: 'unidad_medida', width: 16 },
+      { header: 'imagen_url', key: 'imagen_url', width: 30 },
+    ];
+    aplicarEstiloHeader(hojaNoPerecibles);
+    hojaNoPerecibles.addRow({
+      nombre: 'Café molido orgánico 500g',
+      descripcion: 'Tueste medio de altura, cultivado en Loja.',
+      precio: 8.5,
+      tarifa_iva: 15,
+      categoria: '',
+      stock: 35,
+      unidad_medida: 'funda',
+      imagen_url: '',
+      borrador: 'SI',
+    });
+
+    // 3. Hoja Servicios
+    const hojaServicios = workbook.addWorksheet('Servicios');
+    hojaServicios.columns = [
+      { header: 'nombre', key: 'nombre', width: 28 },
+      { header: 'descripcion', key: 'descripcion', width: 38 },
+      { header: 'precio', key: 'precio', width: 12 },
+      { header: 'tarifa_iva', key: 'tarifa_iva', width: 12 },
+      { header: 'categoria', key: 'categoria', width: 22 },
+      { header: 'duracion_servicio', key: 'duracion_servicio', width: 18 },
+      { header: 'modalidad_servicio', key: 'modalidad_servicio', width: 20 },
+      { header: 'cupos_diarios', key: 'cupos_diarios', width: 14 },
+      { header: 'imagen_url', key: 'imagen_url', width: 30 },
+    ];
+    aplicarEstiloHeader(hojaServicios);
+    hojaServicios.addRow({
+      nombre: 'Mantenimiento preventivo laptop',
+      descripcion: 'Limpieza interna, cambio de pasta térmica y revisión.',
+      precio: 25,
+      tarifa_iva: 15,
+      categoria: '',
+      duracion_servicio: '2 horas',
+      modalidad_servicio: ModalidadServicio.PRESENCIAL,
+      cupos_diarios: 4,
+      imagen_url: '',
+      borrador: 'SI',
+    });
+
+    // 4. Hoja Categorias_Validas
+    const categoriasActivas = await this.categoriaRepo.find({
+      where: { activa: true },
+      order: { nombre: 'ASC' },
+    });
+    const hojaCats = workbook.addWorksheet('Categorias_Validas');
+    hojaCats.columns = [
+      { header: 'nombre', key: 'nombre', width: 30 },
+      { header: 'id', key: 'id', width: 40 },
+    ];
+    hojaCats.getRow(1).font = { bold: true };
+    for (const cat of categoriasActivas) {
+      hojaCats.addRow({ nombre: cat.nombre, id: cat.id });
+    }
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    return Buffer.from(buffer);
+  }
+
+  async importarProductosExcel(usuarioId: string, fileBuffer: Buffer) {
+    const perfil = await this.getVendedorAutenticado(usuarioId);
+    await this.validarTiendaNoSuspendida(usuarioId);
+
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(fileBuffer as any);
+
+    const hojasConfig: Array<{ nombre: string; tipoFijo: TipoItem }> = [
+      { nombre: 'Perecibles', tipoFijo: TipoItem.PERECIBLE },
+      { nombre: 'No_Perecibles', tipoFijo: TipoItem.NO_PERECIBLE },
+      { nombre: 'Servicios', tipoFijo: TipoItem.SERVICIO },
+    ];
+
+    const hojasEncontradas = hojasConfig
+      .map((cfg) => ({ hoja: workbook.getWorksheet(cfg.nombre), tipoFijo: cfg.tipoFijo, nombre: cfg.nombre }))
+      .filter((item): item is { hoja: ExcelJS.Worksheet; tipoFijo: TipoItem; nombre: string } => Boolean(item.hoja));
+
+    if (hojasEncontradas.length === 0) {
+      throw new BadRequestException(
+        'El Excel debe contener al menos una de las hojas: Perecibles, No_Perecibles o Servicios.',
+      );
+    }
+
+    const categorias = await this.categoriaRepo.find({ where: { activa: true } });
+    const catPorId = new Map(categorias.map((c) => [c.id.toLowerCase(), c]));
+    const catPorNombre = new Map(categorias.map((c) => [c.nombre.trim().toLowerCase(), c]));
+
+    const hoyEcuador = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: 'America/Guayaquil',
+    }).format(new Date());
+
+    const productosValidos: ProductoEntity[] = [];
+    const errores: Array<{ hoja: string; fila: number; nombre: string; errores: string[] }> = [];
+    let totalFilas = 0;
+
+    for (const { hoja, tipoFijo, nombre: nombreHoja } of hojasEncontradas) {
+      const encabezados = new Map<string, number>();
+      hoja.getRow(1).eachCell((cell: ExcelJS.Cell, colNumber: number) => {
+        const clave = this.extraerTextoCelda(cell.value).toLowerCase();
+        if (clave) encabezados.set(clave, colNumber);
+      });
+
+      const faltantes = ['nombre', 'descripcion', 'precio'].filter((c) => !encabezados.has(c));
+      if (faltantes.length > 0) {
+        errores.push({
+          hoja: nombreHoja,
+          fila: 1,
+          nombre: '(encabezados)',
+          errores: [`Faltan columnas obligatorias: ${faltantes.join(', ')}.`],
+        });
+        continue;
+      }
+
+      const leerCol = (row: ExcelJS.Row, col: string): string => {
+        const idx = encabezados.get(col);
+        if (!idx) return '';
+        return this.extraerTextoCelda(row.getCell(idx).value);
+      };
+
+      for (let rowNum = 2; rowNum <= hoja.rowCount; rowNum++) {
+        const row = hoja.getRow(rowNum);
+        const nombre = leerCol(row, 'nombre');
+        const descripcion = leerCol(row, 'descripcion');
+        const precioTxt = leerCol(row, 'precio');
+
+        if (!nombre && !descripcion && !precioTxt) continue;
+        totalFilas++;
+
+        const erroresFila: string[] = [];
+
+        if (!nombre) erroresFila.push('El nombre es obligatorio.');
+        else if (nombre.length > 150) erroresFila.push('El nombre supera los 150 caracteres.');
+
+        if (!descripcion) erroresFila.push('La descripción es obligatoria.');
+        else if (descripcion.length > 1000) {
+          erroresFila.push('La descripción supera los 1000 caracteres.');
+        }
+
+        const precio = this.parsearNumero(precioTxt);
+        if (!Number.isFinite(precio) || precio <= 0 || precio > 999999.99) {
+          erroresFila.push('El precio debe ser un número mayor a 0.');
+        }
+
+        const tarifaIvaTxt = leerCol(row, 'tarifa_iva');
+        const tarifaIva = tarifaIvaTxt === '' ? 15 : Number(tarifaIvaTxt);
+        if (tarifaIva !== 0 && tarifaIva !== 15) {
+          erroresFila.push('tarifa_iva solo puede ser 0 o 15.');
+        }
+
+        const categoriaTxt = leerCol(row, 'categoria');
+        let categoriaId = CATEGORIA_GENERAL;
+        let categoriaNombre: string | null = null;
+        if (categoriaTxt && categoriaTxt !== CATEGORIA_GENERAL) {
+          const key = categoriaTxt.toLowerCase();
+          const encontrada = catPorId.get(key) ?? catPorNombre.get(key);
+          if (!encontrada) {
+            erroresFila.push(`La categoría "${categoriaTxt}" no existe o está desactivada.`);
+          } else {
+            categoriaId = encontrada.id;
+            categoriaNombre = encontrada.nombre;
+          }
+        }
+
+        let stock: number | null = null;
+        let unidadMedida: string | null = null;
+        let fechaCaducidad: string | null = null;
+        let condicionesAlmacenamiento: string | null = null;
+        let duracionServicio: string | null = null;
+        let modalidadServicio: ModalidadServicio | null = null;
+        let cuposDiarios: number | null = null;
+
+        if (tipoFijo === TipoItem.PERECIBLE || tipoFijo === TipoItem.NO_PERECIBLE) {
+          const stockTxt = leerCol(row, 'stock');
+          const stockNum = Number(stockTxt);
+          if (stockTxt === '' || !Number.isInteger(stockNum) || stockNum < 0) {
+            erroresFila.push('stock debe ser un número entero mayor o igual a 0.');
+          } else {
+            stock = stockNum;
+          }
+
+          unidadMedida = leerCol(row, 'unidad_medida');
+          if (!unidadMedida) erroresFila.push('unidad_medida es obligatoria.');
+          else if (unidadMedida.length > 50) {
+            erroresFila.push('unidad_medida no puede superar los 50 caracteres.');
+          }
+        }
+
+        if (tipoFijo === TipoItem.PERECIBLE) {
+          fechaCaducidad = leerCol(row, 'fecha_caducidad');
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaCaducidad)) {
+            erroresFila.push('fecha_caducidad debe tener formato YYYY-MM-DD.');
+          } else if (fechaCaducidad < hoyEcuador) {
+            erroresFila.push('fecha_caducidad no puede estar vencida.');
+          }
+
+          condicionesAlmacenamiento = leerCol(row, 'condiciones_almacenamiento');
+          if (!condicionesAlmacenamiento) {
+            erroresFila.push('condiciones_almacenamiento es obligatorio.');
+          } else if (condicionesAlmacenamiento.length > 300) {
+            erroresFila.push('condiciones_almacenamiento no puede superar los 300 caracteres.');
+          }
+        }
+
+        if (tipoFijo === TipoItem.SERVICIO) {
+          duracionServicio = leerCol(row, 'duracion_servicio');
+          if (!duracionServicio) erroresFila.push('duracion_servicio es obligatorio.');
+          else if (duracionServicio.length > 50) {
+            erroresFila.push('duracion_servicio no puede superar los 50 caracteres.');
+          }
+
+          const modTxt = leerCol(row, 'modalidad_servicio').toUpperCase();
+          if (!Object.values(ModalidadServicio).includes(modTxt as ModalidadServicio)) {
+            erroresFila.push('modalidad_servicio debe ser PRESENCIAL, A_DOMICILIO o VIRTUAL.');
+          } else {
+            modalidadServicio = modTxt as ModalidadServicio;
+          }
+
+          const cuposTxt = leerCol(row, 'cupos_diarios');
+          const cuposNum = Number(cuposTxt);
+          if (cuposTxt === '' || !Number.isInteger(cuposNum) || cuposNum < 1) {
+            erroresFila.push('cupos_diarios debe ser un entero mayor o igual a 1.');
+          } else {
+            cuposDiarios = cuposNum;
+          }
+        }
+
+        const imagenUrl = leerCol(row, 'imagen_url');
+        if (imagenUrl) {
+          try {
+            const parsed = new URL(imagenUrl);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+              erroresFila.push('imagen_url debe iniciar con http:// o https://');
+            }
+          } catch {
+            erroresFila.push('imagen_url no es una URL válida.');
+          }
+        }
+
+        if (erroresFila.length > 0) {
+          errores.push({
+            hoja: nombreHoja,
+            fila: rowNum,
+            nombre: nombre || '(sin nombre)',
+            errores: erroresFila,
+          });
+          continue;
+        }
+
+        productosValidos.push(
+          this.productoRepo.create({
+            vendedorId: perfil.id,
+            categoriaId,
+            categoriaNombre: categoriaNombre as any,
+            nombre,
+            descripcion,
+            precio: Number(precio.toFixed(2)),
+            tarifaIva,
+            tipo: tipoFijo,
+            estado: EstadoProducto.PENDIENTE_REVISION,
+            imagenUrl: imagenUrl || (null as any),
+            stock: stock as any,
+            unidadMedida: unidadMedida as any,
+            fechaCaducidad: fechaCaducidad as any,
+            condicionesAlmacenamiento: condicionesAlmacenamiento as any,
+            duracionServicio: duracionServicio as any,
+            modalidadServicio: modalidadServicio as any,
+            cuposDiarios: cuposDiarios as any,
+          }),
+        );
+      }
+    }
+
+    // Regla todo o nada: si existe al menos un error, no se guarda ningún producto
+    if (errores.length > 0) {
+      return {
+        totalFilas,
+        creados: 0,
+        fallidos: errores.length,
+        errores,
+      };
+    }
+
+    // Si todas las filas son válidas, guardamos en una sola transacción
+    const CHUNK_SIZE = 50;
+    let creados = 0;
+
+    await this.dataSource.transaction(async (manager) => {
+      for (let i = 0; i < productosValidos.length; i += CHUNK_SIZE) {
+        const lote = productosValidos.slice(i, i + CHUNK_SIZE);
+        const guardados = await manager.save(ProductoEntity, lote);
+        creados += guardados.length;
+      }
+    });
+
+    return {
+      totalFilas,
+      creados,
+      fallidos: 0,
+      errores: [],
+    };
   }
 
   // ==========================================

@@ -5,6 +5,7 @@ import {
   Body,
   Param,
   Req,
+  Res,
   UseGuards,
   ParseUUIDPipe,
 } from '@nestjs/common';
@@ -13,6 +14,7 @@ import { EmitirFacturaPruebaDto } from '../dto/emitir-factura-prueba.dto';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../../common/guards/roles.guard';
 import { Roles } from '../../../../common/decorators/roles.decorator';
+import type { Response } from 'express';
 
 @Controller('sri/facturas')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -37,5 +39,20 @@ export class SriController {
   @Get(':id/xml')
   obtenerXml(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) {
     return this.sriService.obtenerXmlFactura(this.extractUserId(req), id);
+  }
+
+  @Get(':id/ride')
+  async descargarRide(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, filename } = await this.sriService.generarRideFactura(
+      this.extractUserId(req),
+      id,
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    res.send(buffer);
   }
 }

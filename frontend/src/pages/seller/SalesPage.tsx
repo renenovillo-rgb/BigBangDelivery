@@ -38,6 +38,7 @@ export const SellerSalesPage = () => {
 
   const [submittingSri, setSubmittingSri] = useState(false);
   const [downloadingXmlId, setDownloadingXmlId] = useState<string | null>(null);
+  const [downloadingRideId, setDownloadingRideId] = useState<string | null>(null);
 
   // Una venta cuenta cuando el pedido fue aceptado y facturado (y no se canceló después)
   const since = period === 'TODO' ? '' : dateKey(daysFromNow(-(Number(period) - 1)));
@@ -95,6 +96,33 @@ export const SellerSalesPage = () => {
     setFormError('');
     setSriOpen(true);
   };
+
+  const handleDownloadRide = async (
+  id: string,
+  numeroFactura: string,
+  tipoComprobante?: '01' | '04',
+) => {
+  setDownloadingRideId(id);
+  try {
+    const blob = await sellerApi.descargarRideFacturaSri(id);
+    const url = URL.createObjectURL(blob);
+    const prefijo = tipoComprobante === '04' ? 'NC' : 'FAC';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `RIDE-${prefijo}-${numeroFactura}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    notify(
+      err instanceof Error ? err.message : 'No se pudo descargar el PDF (RIDE).',
+      'error',
+    );
+  } finally {
+    setDownloadingRideId(null);
+  }
+};
 
   const handleTipoIdChange = (next: TipoIdentificacionSri) => {
     setTipoId(next);
@@ -309,7 +337,7 @@ export const SellerSalesPage = () => {
                   <th className="px-3 py-3">Fecha</th>
                   <th className="px-3 py-3">Estado SRI</th>
                   <th className="px-5 py-3 text-right">Total</th>
-                  <th className="px-5 py-3 text-right">XML</th>
+                  <th className="px-5 py-3 text-center">XML / PDF</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#2F3A2F]/10">
@@ -350,16 +378,27 @@ export const SellerSalesPage = () => {
                       <td className="px-5 py-3.5 text-right font-extrabold text-[#2F3A2F]">
                         {esNc ? `- ${money(Number(f.importeTotal))}` : money(Number(f.importeTotal))}
                       </td>
-                      <td className="px-5 py-3.5 text-right">
-                        <button
-                          type="button"
-                          disabled={downloadingXmlId === f.id}
-                          onClick={() => void handleDownloadXml(f.id, f.numeroFactura, f.tipoComprobante)}
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#DCE8D2]/70 px-2.5 py-1.5 text-xs font-bold text-[#3E5C41] transition hover:bg-[#DCE8D2] disabled:opacity-50"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          {downloadingXmlId === f.id ? '…' : 'XML'}
-                        </button>
+                      <td className="px-5 py-3.5 text-center">
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={downloadingXmlId === f.id}
+                            onClick={() => void handleDownloadXml(f.id, f.numeroFactura, f.tipoComprobante)}
+                            className="inline-flex items-center gap-1 rounded-xl bg-[#DCE8D2]/70 px-2.5 py-1.5 text-xs font-bold text-[#3E5C41] transition hover:bg-[#DCE8D2] disabled:opacity-50"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            {downloadingXmlId === f.id ? '…' : 'XML'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={downloadingRideId === f.id}
+                            onClick={() => void handleDownloadRide(f.id, f.numeroFactura, f.tipoComprobante)}
+                            className="inline-flex items-center gap-1 rounded-xl bg-[#4F6F52] px-2.5 py-1.5 text-xs font-bold text-[#F7F3E8] transition hover:bg-[#3E5C41] disabled:opacity-50"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            {downloadingRideId === f.id ? '…' : 'PDF'}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

@@ -548,6 +548,24 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
         // Silencioso: no interrumpe el panel
       }
     },
+
+    refrescarPedidos: async () => {
+      try {
+        const lista = await sellerApi.getPedidos();
+        setApiOrders(pedidosParaVista(lista));
+      } catch {
+        // Silencioso: no interrumpe el panel
+      }
+    },
+
+    refrescarProductos: async () => {
+      try {
+        const lista = await sellerApi.getProductos();
+        setApiProducts(lista.map(paraVista));
+      } catch {
+        // Silencioso: no interrumpe el panel
+      }
+    },
   };
 
   return <SellerContext.Provider value={value}>{children}</SellerContext.Provider>;
