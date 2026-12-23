@@ -17,7 +17,7 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import type { EstadoPedido } from '../../entities/pedido.entity';
 import { PedidosService } from './pedidos.service';
-import { CrearPedidoDto } from './dto/crear-pedido.dto';
+import { CrearPedidoDto, EmitirNotaCreditoPedidoDto } from './dto/crear-pedido.dto';
 import {
   AvanzarPedidoDto,
   CancelarPedidoCompradorDto,
@@ -129,5 +129,19 @@ export class VendedorPedidosController {
     @Body() dto: CancelarPedidoVendedorDto,
   ) {
     return this.pedidosService.cancelarComoVendedor(usuarioId(req), id, dto.motivo);
+  }
+
+  @Get('penalizaciones')
+  penalizaciones(@Req() req: AuthenticatedRequest) {
+    return this.pedidosService.penalizacionesDeTienda(usuarioId(req));
+  }
+
+  @Post(':id/nota-credito')
+  emitirNotaCredito(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: EmitirNotaCreditoPedidoDto,
+  ) {
+    return this.pedidosService.emitirNotaCreditoPorDevolucion(usuarioId(req), id, dto);
   }
 }

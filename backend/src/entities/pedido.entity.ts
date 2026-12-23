@@ -18,12 +18,12 @@ export type EstadoPago = 'pendiente' | 'pagado' | 'rechazado' | 'reembolsado';
 /** Sin pasarela de pagos, solo se aceptan medios que no requieren datos de tarjeta. */
 export const MEDIOS_PAGO = ['transferencia', 'efectivo'] as const;
 export type MedioPago = (typeof MEDIOS_PAGO)[number];
-export type CanceladoPor = 'comprador' | 'vendedor' | 'admin';
+export type CanceladoPor = 'comprador' | 'vendedor' | 'admin' | 'sistema';
 
 export interface EventoHistorialPedido {
   estado: EstadoPedido;
   fecha: string;
-  actor: 'comprador' | 'vendedor' | 'admin';
+  actor: 'comprador' | 'vendedor' | 'admin' | 'sistema';
   nota?: string;
   evidenciaUrl?: string;
 }
@@ -107,6 +107,9 @@ export class Pedido {
 
   @Column({ name: 'cancelado_por', type: 'varchar', length: 20, nullable: true })
   canceladoPor: CanceladoPor | null;
+
+  @Column({ name: 'fecha_limite_aceptacion', type: 'timestamptz', nullable: true })
+  fechaLimiteAceptacion: Date | null;
 
   @Column({
     name: 'historial_estados',

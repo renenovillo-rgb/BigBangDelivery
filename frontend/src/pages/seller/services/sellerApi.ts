@@ -43,6 +43,31 @@ export interface ProductPayload {
   borrador?: boolean;
 }
 
+export type MotivoPenalizacion = 'CANCELACION_VENDEDOR' | 'SIN_RESPUESTA';
+export type EstadoPenalizacion = 'PENDIENTE_DESCUENTO' | 'APLICADA' | 'CONDONADA';
+
+export interface PenalizacionVendedor {
+  id: string;
+  pedidoId: string;
+  numeroPedido: string;
+  motivo: MotivoPenalizacion;
+  monto: number;
+  estado: EstadoPenalizacion;
+  detalle: string | null;
+  fechaCreacion: string;
+}
+
+export interface PenalizacionesResponse {
+  totalPendiente: number;
+  penalizaciones: PenalizacionVendedor[];
+}
+
+export interface EmitirNotaCreditoPayload {
+  motivo: string;
+  /** Opcional: si no se envía o es 0, puedes emitirla por el total de la factura según tu DTO. */
+  monto?: number;
+}
+
 export interface CreateStoryPayload {
   productoId: string;
   historiaPropuesta: string;
@@ -77,6 +102,20 @@ export interface EmitirFacturaPruebaPayload {
   clienteDireccion?: string;
   formaPago?: '01' | '19' | '20';
   items: ItemFacturaSriPayload[];
+}
+
+ export interface ImportarExcelError {
+  hoja: string;
+  fila: number;
+  nombre?: string,
+  errores: string[];
+}
+
+export interface ImportarExcelResultado {
+  totalFilas: number;
+  creados: number;
+  fallidos: number;
+  errores: ImportarExcelError[];
 }
 
 /** Solo conserva URLs http/https válidas; devuelve undefined si está vacía o es Base64. */
@@ -248,6 +287,24 @@ export const sellerApi = {
     return { xml: await response.text() };
   },
 
+  descargarRideFacturaSri: async (id: string): Promise<Blob> => {
+    const response = await fetch(`${API_BASE_URL}/sri/facturas/${id}/ride`, {
+      headers: getAuthHeaders(),
+    });
+    if (!response.ok) {
+      let errorBody: unknown = null;
+      try {
+        errorBody = await response.json();
+      } catch {
+        // Sin cuerpo JSON
+      }
+      throw new Error(
+        extractNestErrorMessage(errorBody, `Error ${response.status} al generar el PDF (RIDE).`),
+      );
+    }
+    return response.blob();
+  },
+
   /** Interruptor "Tienda abierta". */
   cambiarApertura: (abierta: boolean) =>
     request<{ abierta: boolean }>('/vendedor/tienda/abierta', { method: 'PATCH', body: JSON.stringify({ abierta }) }),
@@ -309,15 +366,15 @@ export const sellerApi = {
       method: 'DELETE',
     }),
 
-  // --- PEDIDOS ---
-  getPedidos: () => request<Pedido[]>('/vendedor/pedidos'),
+    // --- PEDIDOS ---
+    getPedidos: () => request<Pedido[]>('/vendedor/pedidos'),
 
-  /** Avanza un paso: se envía el estado destino, nota operativa opcional y evidencia fotográfica al completar. */
-  avanzarPedido: (
+    /** Avanza un paso: se envía el estado destino, nota operativa opcional y evidencia fotográfica al completar. */
+    avanzarPedido: (
     id: string,
     estado: 'CONFIRMADO' | 'EN_PREPARACION' | 'LISTO' | 'COMPLETADO',
     opciones?: AvanzarPedidoOpciones,
-  ) =>
+    ) =>
     request<Pedido>(`/vendedor/pedidos/${id}/estado`, {
       method: 'PATCH',
       body: JSON.stringify({
@@ -327,11 +384,22 @@ export const sellerApi = {
       }),
     }),
 
-  cancelarPedido: (id: string, motivo: string) =>
+    cancelarPedido: (id: string, motivo: string) =>
     request<Pedido>(`/vendedor/pedidos/${id}/cancelar`, { method: 'PATCH', body: JSON.stringify({ motivo }) }),
 
   // --- SOLICITUDES DE SERVICIO ---
   getSolicitudes: () => request<SolicitudServicio[]>('/vendedor/solicitudes-servicio'),
+
+  getPenalizaciones: () => request<PenalizacionesResponse>('/vendedor/pedidos/penalizaciones'),
+
+  emitirNotaCredito: (pedidoId: string, dto: EmitirNotaCreditoPayload) =>
+    request<FacturaSri>(`/vendedor/pedidos/${pedidoId}/nota-credito`, {
+      method: 'POST',
+      body: JSON.stringify({
+        motivo: dto.motivo.trim(),
+        ...(dto.monto !== undefined && dto.monto > 0 ? { monto: dto.monto } : {}),
+      }),
+    }),
 
   /** Precio acordado (sin IVA) y mensaje al comprador son opcionales. */
   aceptarSolicitud: (id: string, datos: RespuestaSolicitud) =>
@@ -373,4 +441,74 @@ export const sellerApi = {
         ...(sanitizeHttpUrl(dto.mediaUrl) ? { mediaUrl: sanitizeHttpUrl(dto.mediaUrl) } : {}),
       }),
     }),
+
+    descargarPlantillaExcel: async (): Promise<void> => {
+    const token =
+      localStorage.getItem('tokenAcceso') ??
+      localStorage.getItem('access_token') ??
+      localStorage.getItem('token');
+
+    const response = await fetch(`${API_BASE_URL}/vendedor/productos/plantilla-excel`, {
+      method: 'GET',
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+
+    if (!response.ok) {
+      let errorBody: unknown = null;
+      try {
+        errorBody = await response.json();
+      } catch {
+        // Sin cuerpo JSON
+      }
+      throw new Error(
+        extractNestErrorMessage(errorBody, `Error ${response.status} al descargar la plantilla.`),
+      );
+    }
+
+    const blob = await response.blob();
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'plantilla-productos.xlsx';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
+  },
+
+  importarProductosExcel: async (archivo: File): Promise<ImportarExcelResultado> => {
+    const token =
+      localStorage.getItem('tokenAcceso') ??
+      localStorage.getItem('access_token') ??
+      localStorage.getItem('token');
+
+    const formData = new FormData();
+    // El campo debe llamarse exactamente "archivo" (FileInterceptor('archivo'))
+    formData.append('archivo', archivo);
+
+    const response = await fetch(`${API_BASE_URL}/vendedor/productos/importar-excel`, {
+      method: 'POST',
+      headers: {
+        // NO poner 'Content-Type': fetch asigna automáticamente el boundary de multipart/form-data
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: formData,
+    });
+
+    if (!response.ok) {
+      let errorBody: unknown = null;
+      try {
+        errorBody = await response.json();
+      } catch {
+        // Sin cuerpo JSON
+      }
+      throw new Error(
+        extractNestErrorMessage(errorBody, `Error ${response.status} al importar el Excel.`),
+      );
+    }
+
+    return (await response.json()) as ImportarExcelResultado;
+  },
 };

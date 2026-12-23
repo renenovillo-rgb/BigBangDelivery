@@ -16,6 +16,7 @@ import { EmitirFacturaPruebaDto } from '../dto/emitir-factura-prueba.dto';
 import { PerfilVendedorEntity } from '../../entities/perfil-vendedor.entity';
 import { Pedido } from '../../../../entities/pedido.entity';
 import { DetallePedido } from '../../../../entities/detalle-pedido.entity';
+import { SriRidePdfService } from './sri-ride-pdf.service';
 
 @Injectable()
 export class SriService {
@@ -29,6 +30,7 @@ export class SriService {
     private readonly xmlSigner: SriXmlSignerService,
     private readonly soapClient: SriSoapClientService,
     private readonly configService: ConfigService,
+    private readonly ridePdf: SriRidePdfService,
   ) {}
 
   private async getVendedorAutenticado(usuarioId: string): Promise<PerfilVendedorEntity> {
@@ -240,6 +242,28 @@ export class SriService {
     return '06'; // Pasaporte / otro
   }
 
+  private construirItemsDesdePedido(pedido: Pedido, detalles: DetallePedido[]) {
+    const items = detalles.map((d) => ({
+      codigoPrincipal: d.productoId ?? d.id,
+      descripcion: d.nombreProducto,
+      cantidad: Number(d.cantidad),
+      precioUnitario: Number(d.precioUnitario),
+      tarifaIva: (Number(d.tarifaIva) === 15 ? 15 : 0) as 0 | 15,
+    }));
+
+    const costoEnvio = Number(pedido.costoEnvio ?? 0);
+    if (costoEnvio > 0) {
+      items.push({
+        codigoPrincipal: 'ENVIO',
+        descripcion: 'Costo de envío / entrega a domicilio',
+        cantidad: 1,
+        precioUnitario: costoEnvio,
+        tarifaIva: 0 as 0 | 15,
+      });
+    }
+    return items;
+  }
+
   async listarFacturas(usuarioId: string) {
     const vendedor = await this.getVendedorAutenticado(usuarioId);
     return this.facturaRepo.find({
@@ -283,6 +307,31 @@ export class SriService {
     };
   }
 
+  async generarRideFactura(
+    usuarioId: string,
+    facturaId: string,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const vendedor = await this.getVendedorAutenticado(usuarioId);
+    const factura = await this.facturaRepo.findOne({
+      where: { id: facturaId },
+      relations: { vendedor: true },
+    });
+
+    if (!factura) {
+      throw new NotFoundException('La factura solicitada no existe.');
+    }
+    if (factura.vendedorId !== vendedor.id) {
+      throw new ForbiddenException('No tienes permisos para acceder a este comprobante.');
+    }
+
+    const prefijo = factura.tipoComprobante === '04' ? 'NC' : 'FAC';
+    const buffer = await this.ridePdf.generarRidePdf(factura);
+    return {
+      buffer,
+      filename: `RIDE-${prefijo}-${factura.numeroFactura}.pdf`,
+    };
+  }
+
   /**
    * Emite la factura electrónica SRI automáticamente a partir de un pedido aceptado.
    * Es idempotente: si ya existe una factura asociada a `pedido.id`, no vuelve a emitirla.
@@ -304,24 +353,22 @@ export class SriService {
     }
 
     const dto: EmitirFacturaPruebaDto = {
-        clienteTipoIdentificacion: this.detectarTipoIdentificacion(pedido.identificacionCliente),
-        clienteIdentificacion: pedido.identificacionCliente,
-        clienteRazonSocial: pedido.nombreCliente,
-        clienteEmail: pedido.emailCliente ?? undefined,
-        formaPago: pedido.medioPago === 'transferencia' ? '20' : '01',
-        items: detalles.map((d) => ({
-        codigoPrincipal: d.productoId ?? d.id,
-        descripcion: d.nombreProducto,
-        cantidad: Number(d.cantidad),
-        precioUnitario: Number(d.precioUnitario),
-        tarifaIva: Number(d.tarifaIva) === 15 ? 15 : 0,
-      })),
+      clienteTipoIdentificacion: this.detectarTipoIdentificacion(pedido.identificacionCliente),
+      clienteIdentificacion: pedido.identificacionCliente,
+      clienteRazonSocial: pedido.nombreCliente,
+      clienteEmail: pedido.emailCliente ?? undefined,
+      formaPago: pedido.medioPago === 'transferencia' ? '20' : '01',
+      items: this.construirItemsDesdePedido(pedido, detalles),
     };
 
     return this.emitirFacturaPrueba(usuarioId, dto, pedido.id);
   }
 
-  async emitirNotaCreditoDesdePedido(pedido: Pedido, motivo: string) {
+  async emitirNotaCreditoDesdePedido(
+    pedido: Pedido,
+    motivo: string,
+    detalles?: DetallePedido[],
+  ) {
     // 1. Buscar la factura original autorizada de este pedido
     const original = await this.facturaRepo.findOne({
       where: {
@@ -372,7 +419,79 @@ export class SriService {
       secuencial,
     });
 
-    const xmlPlaceholder = `<notaCredito id="comprobante" version="1.1.0"><infoNotaCredito><codDocModificado>01</codDocModificado><numDocModificado>${original.numeroFactura}</numDocModificado><motivo>${motivo}</motivo></infoNotaCredito></notaCredito>`;
+    // Si no llegan los detalles, usamos un ítem resumen con los valores de la factura original
+    const items =
+      detalles && detalles.length > 0
+        ? this.construirItemsDesdePedido(pedido, detalles)
+        : [
+            {
+              codigoPrincipal: `ANUL-${original.secuencial}`,
+              descripcion: `Anulación total factura ${original.numeroFactura}`,
+              cantidad: 1,
+              precioUnitario: Number(original.subtotalSinImpuestos),
+              tarifaIva: Number(original.subtotalIva15) > 0 ? 15 : 0,
+            },
+          ];
+
+    const resultadoXml = this.xmlBuilder.construirNotaCreditoXml({
+      vendedor,
+      claveAcceso,
+      secuencial,
+      ambiente,
+      fechaEmision,
+      facturaOriginal: {
+        numeroFactura: original.numeroFactura,
+        fechaEmision: original.fechaEmision,
+        clienteTipoIdentificacion: original.clienteTipoIdentificacion,
+        clienteIdentificacion: original.clienteIdentificacion,
+        clienteRazonSocial: original.clienteRazonSocial,
+        clienteEmail: original.clienteEmail,
+      },
+      motivo,
+      items,
+    });
+
+    // Flujo 1: Modo Simulación (sin archivo .p12)
+    if (modoSimulacion) {
+      const notaCreditoSimulada = this.facturaRepo.create({
+        vendedorId: vendedor.id,
+        pedidoId: pedido.id,
+        tipoComprobante: '04',
+        facturaModificadaId: original.id,
+        secuencial,
+        numeroFactura: numeroNotaCredito,
+        claveAcceso,
+        ambiente,
+        estadoSri: EstadoComprobanteSri.AUTORIZADA,
+        clienteTipoIdentificacion: original.clienteTipoIdentificacion,
+        clienteIdentificacion: original.clienteIdentificacion,
+        clienteRazonSocial: original.clienteRazonSocial,
+        clienteEmail: original.clienteEmail,
+        subtotalSinImpuestos: resultadoXml.subtotalSinImpuestos,
+        subtotalIva15: resultadoXml.subtotalIva15,
+        valorIva: resultadoXml.valorIva,
+        importeTotal: resultadoXml.importeTotal,
+        xmlGenerado: resultadoXml.xml,
+        xmlAutorizado: resultadoXml.xml,
+        fechaAutorizacion: new Date(),
+        mensajesError: motivo,
+      });
+
+      const ncGuardada = await this.facturaRepo.save(notaCreditoSimulada);
+
+      original.estadoSri = EstadoComprobanteSri.ANULADA;
+      original.mensajesError = `Anulada por Nota de Crédito ${numeroNotaCredito}. Motivo: ${motivo}`;
+      await this.facturaRepo.save(original);
+
+      return this.formatearRespuestaFactura(
+        ncGuardada,
+        true,
+        `Nota de Crédito ${numeroNotaCredito} generada en modo simulación.`,
+      );
+    }
+
+    // Flujo 2: Firma real XAdES-BES + Envío SOAP al SRI
+    const xmlFirmado = this.xmlSigner.firmarXmlXadesBes(resultadoXml.xml);
 
     const notaCredito = this.facturaRepo.create({
       vendedorId: vendedor.id,
@@ -383,34 +502,75 @@ export class SriService {
       numeroFactura: numeroNotaCredito,
       claveAcceso,
       ambiente,
-      estadoSri: EstadoComprobanteSri.AUTORIZADA,
+      estadoSri: EstadoComprobanteSri.FIRMADA,
       clienteTipoIdentificacion: original.clienteTipoIdentificacion,
       clienteIdentificacion: original.clienteIdentificacion,
       clienteRazonSocial: original.clienteRazonSocial,
       clienteEmail: original.clienteEmail,
-      subtotalSinImpuestos: original.subtotalSinImpuestos,
-      subtotalIva15: original.subtotalIva15,
-      valorIva: original.valorIva,
-      importeTotal: original.importeTotal,
-      xmlGenerado: xmlPlaceholder,
-      xmlAutorizado: modoSimulacion ? xmlPlaceholder : null,
-      fechaAutorizacion: modoSimulacion ? new Date() : null,
+      subtotalSinImpuestos: resultadoXml.subtotalSinImpuestos,
+      subtotalIva15: resultadoXml.subtotalIva15,
+      valorIva: resultadoXml.valorIva,
+      importeTotal: resultadoXml.importeTotal,
+      xmlGenerado: xmlFirmado,
+      xmlAutorizado: null,
+      fechaAutorizacion: null,
       mensajesError: motivo,
     });
 
-    const ncGuardada = await this.facturaRepo.save(notaCredito);
+    let ncGuardada = await this.facturaRepo.save(notaCredito);
 
-    // 3. Marcar la factura original como ANULADA dejando constancia del motivo
-    original.estadoSri = EstadoComprobanteSri.ANULADA;
-    original.mensajesError = `Anulada por Nota de Crédito ${numeroNotaCredito}. Motivo: ${motivo}`;
-    await this.facturaRepo.save(original);
+    // Paso A: Recepción en el SRI
+    const respRecepcion = await this.soapClient.enviarComprobante(xmlFirmado, ambiente);
+
+    if (respRecepcion.estado !== 'RECIBIDA') {
+      ncGuardada.estadoSri = EstadoComprobanteSri.DEVUELTA;
+      ncGuardada.mensajesError =
+        respRecepcion.mensajes.join(' | ') || 'Nota de Crédito devuelta por el SRI.';
+      ncGuardada = await this.facturaRepo.save(ncGuardada);
+
+      return this.formatearRespuestaFactura(
+        ncGuardada,
+        false,
+        `El SRI devolvió la Nota de Crédito: ${ncGuardada.mensajesError}`,
+      );
+    }
+
+    ncGuardada.estadoSri = EstadoComprobanteSri.RECIBIDA;
+    ncGuardada = await this.facturaRepo.save(ncGuardada);
+
+    // Pausa breve para que el SRI procese el comprobante en cola offline
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+
+    // Paso B: Autorización en el SRI
+    const respAutorizacion = await this.soapClient.consultarAutorizacion(claveAcceso, ambiente);
+
+    if (respAutorizacion.estado === 'AUTORIZADO') {
+      ncGuardada.estadoSri = EstadoComprobanteSri.AUTORIZADA;
+      ncGuardada.xmlAutorizado = respAutorizacion.comprobanteAutorizadoXml || xmlFirmado;
+      ncGuardada.fechaAutorizacion = respAutorizacion.fechaAutorizacion || new Date();
+      ncGuardada.mensajesError = motivo;
+
+      // Solo se anula la factura original cuando el SRI autoriza la Nota de Crédito
+      original.estadoSri = EstadoComprobanteSri.ANULADA;
+      original.mensajesError = `Anulada por Nota de Crédito ${numeroNotaCredito}. Motivo: ${motivo}`;
+      await this.facturaRepo.save(original);
+    } else if (respAutorizacion.estado === 'NO AUTORIZADO') {
+      ncGuardada.estadoSri = EstadoComprobanteSri.NO_AUTORIZADA;
+      ncGuardada.mensajesError =
+        respAutorizacion.mensajes.join(' | ') || 'Nota de Crédito no autorizada por el SRI.';
+    } else {
+      ncGuardada.mensajesError =
+        respAutorizacion.mensajes.join(' | ') || 'Nota de Crédito recibida, pendiente de autorización.';
+    }
+
+    ncGuardada = await this.facturaRepo.save(ncGuardada);
 
     return this.formatearRespuestaFactura(
       ncGuardada,
-      modoSimulacion,
-      modoSimulacion
-        ? `Nota de Crédito ${numeroNotaCredito} generada en modo simulación.`
-        : `Nota de Crédito ${numeroNotaCredito} registrada.`,
+      false,
+      ncGuardada.estadoSri === EstadoComprobanteSri.AUTORIZADA
+        ? `Nota de Crédito ${numeroNotaCredito} firmada y AUTORIZADA por el SRI.`
+        : `Estado SRI Nota de Crédito: ${ncGuardada.estadoSri}. ${ncGuardada.mensajesError ?? ''}`,
     );
   }
 }

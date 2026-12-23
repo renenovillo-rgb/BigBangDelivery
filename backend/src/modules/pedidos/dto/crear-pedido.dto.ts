@@ -18,6 +18,7 @@ import {
 } from 'class-validator';
 import { IsIdentificacionEcuador } from '../../../common/validators/ecuador-id.validator';
 import { MEDIOS_PAGO, type MedioPago } from '../../../entities/pedido.entity';
+import { IsBoolean } from 'class-validator';
 
 const recortar = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
@@ -81,4 +82,15 @@ export class CrearPedidoDto {
   @IsString()
   @MaxLength(500, { message: 'Las notas pueden tener hasta 500 caracteres.' })
   notas?: string;
+}
+
+export class EmitirNotaCreditoPedidoDto {
+  @IsString()
+  @IsNotEmpty({ message: 'Debes indicar el motivo de la Nota de Crédito.' })
+  @MaxLength(300)
+  motivo: string;
+
+  @IsOptional()
+  @IsBoolean()
+  reponerStock?: boolean;
 }

@@ -11,6 +11,10 @@ import {
   Req,
   UseGuards,
   ParseUUIDPipe,
+  UseInterceptors,
+  UploadedFile,
+  BadRequestException,
+  Res,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
@@ -25,7 +29,9 @@ import { UpdateStoryRequestDto } from '../dto/update-story-request.dto';
 import { PausarProductoDto } from '../dto/pausar-producto.dto';
 import { ConfigurarTiendaDto } from '../dto/configurar-tienda.dto';
 import { CambiarAperturaDto } from '../dto/cambiar-apertura.dto';
-
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
+import 'multer';
 
 @Controller('vendedor')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -74,6 +80,42 @@ export class SellerController {
     @Query('estado') estado?: EstadoProducto,
   ) {
     return this.sellerService.getProductos(this.extractUserId(req), tipo, estado);
+  }
+
+  @Get('productos/plantilla-excel')
+  async descargarPlantillaExcel(@Res() res: Response) {
+    const buffer = await this.sellerService.generarPlantillaProductosExcel();
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="plantilla-productos.xlsx"',
+    );
+    res.send(buffer);
+  }
+
+  @Post('productos/importar-excel')
+  @UseInterceptors(
+    FileInterceptor('archivo', {
+      limits: { fileSize: 5 * 1024 * 1024 }, // Máx 5 MB
+    }),
+  )
+  importarProductosExcel(
+    @Req() req: any,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    if (!file) {
+      throw new BadRequestException('Debes adjuntar un archivo Excel en el campo "archivo".');
+    }
+    const esXlsx =
+      file.originalname.toLowerCase().endsWith('.xlsx') ||
+      file.mimetype === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    if (!esXlsx) {
+      throw new BadRequestException('Solo se permiten archivos .xlsx.');
+    }
+    return this.sellerService.importarProductosExcel(this.extractUserId(req), file.buffer);
   }
 
   @Post('productos')

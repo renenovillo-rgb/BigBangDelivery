@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import {
   AlertTriangle, CalendarClock, EyeOff, Eye, ImagePlus, LayoutGrid, Minus, Package, Pencil, Plus,
-  Search, Trash2, Wrench, X,
+  Search, Trash2, Wrench, X, Download, FileSpreadsheet, Upload,
 } from 'lucide-react';
 import type { EstadoProducto, ModalidadServicio, Producto, TipoItem } from '../../types';
 import { EMPTY_PRODUCT_FORM } from './sellerData';
@@ -10,6 +10,7 @@ import type { ProductForm } from './sellerData';
 import { isLowStock, useSeller } from './sellerContext';
 import { Button, Card, Chip, ConfirmModal, EmptyState, Field, Modal, PageHeading, Pill, ProductThumb } from '../../components/ui';
 import { ITEM_TYPE, PRODUCT_STATUS, dateKey, daysUntil, inputCls, money } from '../../components/utils';
+import { sellerApi, type  ImportarExcelResultado } from './services/sellerApi';
 
 type TypeFilter = 'TODOS' | TipoItem;
 type StatusFilter = 'TODOS' | 'PUBLICADOS' | 'EN_REVISION' | 'BORRADORES' | 'RECHAZADOS' | 'PAUSADOS';
@@ -72,7 +73,7 @@ const validate = (f: ProductForm, asDraft: boolean): Errors => {
 };
 
 export const SellerProductsPage = () => {
-  const { products, plan, settings, categories, categoriasDesdeApi, saveProduct, deleteProduct, togglePublished, adjustStock, notify } = useSeller();
+  const { products, plan, settings, categories, categoriasDesdeApi, saveProduct, deleteProduct, togglePublished, adjustStock, refrescarProductos, notify } = useSeller();
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('TODOS');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('TODOS');
@@ -83,6 +84,53 @@ export const SellerProductsPage = () => {
   const [form, setForm] = useState<ProductForm>(EMPTY_PRODUCT_FORM);
   const [errors, setErrors] = useState<Errors>({});
   const [toDelete, setToDelete] = useState<Producto | null>(null);
+
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
+  const [downloadingTemplate, setDownloadingTemplate] = useState(false);
+  const [importingExcel, setImportingExcel] = useState(false);
+  const [importResult, setImportResult] = useState<ImportarExcelResultado | null>(null);
+
+  const handleDownloadTemplate = async () => {
+    setDownloadingTemplate(true);
+    try {
+      await sellerApi.descargarPlantillaExcel();
+      notify('Plantilla Excel descargada.', 'ok');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'No se pudo descargar la plantilla.', 'error');
+    } finally {
+      setDownloadingTemplate(false);
+    }
+  };
+
+  const handleImportExcel = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+      notify('Selecciona un archivo Excel válido (.xlsx).', 'error');
+      return;
+    }
+
+    setImportingExcel(true);
+    try {
+      const result = await sellerApi.importarProductosExcel(file);
+      setImportResult(result);
+      notify(
+        result.creados > 0
+          ? `Se importaron ${result.creados} producto(s) a revisión.`
+          : 'No se crearon productos. Revisa el detalle de errores.',
+        result.creados > 0 ? 'ok' : 'error',
+      );
+      if (result.creados > 0) {
+        await refrescarProductos();
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al importar el archivo Excel.', 'error');
+    } finally {
+      setImportingExcel(false);
+    }
+  };
 
   const set = <K extends keyof ProductForm>(key: K, value: ProductForm[K]) => {
     setForm((f) => ({ ...f, [key]: value }));
@@ -146,7 +194,36 @@ export const SellerProductsPage = () => {
       <PageHeading
         title="Productos y servicios"
         subtitle={`${products.length} de ${plan.limiteProductos} publicaciones de tu ${plan.nombre}. Los cambios pasan por revisión antes de mostrarse.`}
-        action={<Button onClick={openCreate}><Plus className="h-5 w-5" /> Nuevo producto o servicio</Button>}
+        action={(
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={excelInputRef}
+              type="file"
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              onChange={handleImportExcel}
+              className="sr-only"
+            />
+            <Button
+              variant="secondary"
+              onClick={handleDownloadTemplate}
+              disabled={downloadingTemplate}
+            >
+              <Download className="h-4 w-4" />
+              {downloadingTemplate ? 'Descargando…' : 'Plantilla Excel'}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => excelInputRef.current?.click()}
+              disabled={importingExcel}
+            >
+              <Upload className="h-4 w-4" />
+              {importingExcel ? 'Importando…' : 'Importar Excel'}
+            </Button>
+            <Button onClick={openCreate}>
+              <Plus className="h-5 w-5" /> Nuevo producto o servicio
+            </Button>
+          </div>
+        )}
       />
 
       <div>
@@ -435,6 +512,54 @@ export const SellerProductsPage = () => {
           onConfirm={() => deleteProduct(toDelete.id)}
           onClose={() => setToDelete(null)}
         />
+      )}
+
+      {importResult && (
+        <Modal
+          wide
+          onClose={() => setImportResult(null)}
+          title="Resultado de importación Excel"
+          subtitle="Los productos importados entran con estado «En revisión»."
+          footer={<Button onClick={() => setImportResult(null)}>Entendido</Button>}
+        >
+          <div className="space-y-4">
+            <div className="flex items-center gap-3 rounded-2xl bg-[#DCE8D2]/60 p-4 text-[#2F3A2F]">
+              <FileSpreadsheet className="h-6 w-6 shrink-0 text-[#4F6F52]" />
+              <div>
+                <p className="text-sm font-bold">
+                  {importResult.creados}{' '}
+                  {importResult.creados === 1 ? 'publicación creada' : 'publicaciones creadas'}
+                  {` de ${importResult.totalFilas}`}
+                </p>
+                <p className="text-xs text-[#2F3A2F]/70">
+                  {importResult.fallidos === 0
+                    ? 'Todas las filas válidas se procesaron sin errores.'
+                    : `${importResult.fallidos} fila(s) tuvieron observaciones y no se importaron.`}
+                </p>
+              </div>
+            </div>
+
+            {importResult.errores.length > 0 && (
+              <div className="max-h-72 space-y-2 overflow-y-auto rounded-2xl bg-[#F2D9D0]/40 p-3">
+                {importResult.errores.map((err, idx) => (
+                  <div
+                    key={`${err.hoja}-${err.fila}-${idx}`}
+                    className="flex gap-2 rounded-xl bg-white/80 p-2.5 text-xs text-[#7A3322]"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div>
+                      <span className="font-bold">
+                        {err.hoja} · Fila {err.fila}
+                        {err.nombre ? ` (${err.nombre})` : ''}:
+                      </span>{' '}
+                      {err.errores.join(' ')}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Modal>
       )}
     </div>
   );
