@@ -14,7 +14,6 @@ import {
   type FindOptionsSelect,
 } from 'typeorm';
 import { Tienda, type EstadoTienda } from '../../entities/tienda.entity';
-import { HistoriaProducto, type EstadoHistoria } from '../../entities/historia-producto.entity';
 import { Categoria } from '../../entities/categoria.entity';
 import { Pedido } from '../../entities/pedido.entity';
 import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity';
@@ -31,6 +30,13 @@ import {
   type AccionAuditoria,
   type EntidadAuditada,
 } from '../../entities/auditoria-admin.entity';
+import { EstadoHistoria, SolicitudHistoriaEntity } from '../seller/entities/solicitud-historia.entity';
+import { EstadoSolicitud, SolicitudPerfilEntity } from '../seller/entities/solicitud-perfil.entity';
+import { PerfilVendedorEntity } from '../seller/entities/perfil-vendedor.entity';
+import PDFDocument from 'pdfkit';
+import { SriService } from '../seller/sri/services/sri.service';
+import path from 'path';
+import * as fs from 'fs';
 
 const LIMITE_POR_DEFECTO = 100;
 const LIMITE_MAXIMO = 500;
@@ -62,13 +68,22 @@ const USUARIO_PUBLICO: FindOptionsSelect<User> = {
   fechaCreacion: true,
 };
 
+const CAMPOS_PERFIL_PERMITIDOS = new Set([
+  'telefono',
+  'email',
+  'identificacionFiscal',
+  'direccionNegocio',
+  'nombreComercial',
+]);
+
 @Injectable()
 export class AdminPanelService {
   private readonly logger = new Logger(AdminPanelService.name);
 
   constructor(
     @InjectRepository(Tienda) private tiendaRepo: Repository<Tienda>,
-    @InjectRepository(HistoriaProducto) private historiaRepo: Repository<HistoriaProducto>,
+    @InjectRepository(SolicitudHistoriaEntity)
+    private historiaRepo: Repository<SolicitudHistoriaEntity>,
     @InjectRepository(Categoria) private categoriaRepo: Repository<Categoria>,
     @InjectRepository(Pedido) private pedidoRepo: Repository<Pedido>,
     @InjectRepository(SuscripcionVendedor) private suscripcionRepo: Repository<SuscripcionVendedor>,
@@ -78,7 +93,14 @@ export class AdminPanelService {
     @InjectRepository(User) private userRepo: Repository<User>,
     @InjectRepository(AuditoriaAdmin) private auditoriaRepo: Repository<AuditoriaAdmin>,
     @InjectRepository(ProductoEntity) private productoRepo: Repository<ProductoEntity>,
+
+    @InjectRepository(SolicitudPerfilEntity)
+    private solicitudPerfilRepo: Repository<SolicitudPerfilEntity>,
+    @InjectRepository(PerfilVendedorEntity)
+    private perfilVendedorRepo: Repository<PerfilVendedorEntity>,
     private dataSource: DataSource,
+
+    private readonly sriService: SriService
   ) {}
 
   // ───────────────────────── Utilidades ─────────────────────────
@@ -151,6 +173,47 @@ export class AdminPanelService {
   }
 
 
+  async emitirSriComision(id: string) {
+  const comision = await this.comisionRepo.findOne({
+    where: { id },
+    relations: { tienda: true, pedido: true },
+  });
+  if (!comision) {
+    throw new NotFoundException(`Liquidación con ID ${id} no encontrada`);
+  }
+  if (comision.facturaSriId && comision.sriEstado === 'AUTORIZADA') {
+    throw new BadRequestException('Esta comisión ya tiene una factura autorizada por el SRI.');
+  }
+
+  const resultado = await this.sriService.emitirFacturaComision({
+    clienteRuc: comision.tienda.ruc,
+    clienteRazonSocial: comision.tienda.nombreComercial,
+    clienteEmail: comision.tienda.emailComercial,
+    numeroPedido: comision.pedido?.numeroPedido ?? comision.pedidoId,
+    numeroFacturaPlataforma: comision.numeroFacturaPlataforma,
+    montoComision: Number(comision.montoComision),
+    tarifaIva: 0, // Cambia a 15 si la comisión grava IVA 15%
+    pedidoId: comision.pedidoId,
+  });
+
+  await this.comisionRepo.update(id, {
+    facturaSriId: resultado.factura.id,
+    sriNumeroFactura: resultado.factura.numeroFactura,
+    sriClaveAcceso: resultado.factura.claveAcceso,
+    sriEstado: resultado.factura.estadoSri,
+  });
+
+  return resultado;
+}
+
+async generarRideComision(id: string) {
+  const comision = await this.comisionRepo.findOne({ where: { id } });
+  if (!comision || !comision.facturaSriId) {
+    throw new NotFoundException('Esta comisión aún no tiene una factura SRI emitida.');
+  }
+  return this.sriService.generarRidePorId(comision.facturaSriId);
+}
+
   // ───────────────────────── Dashboard ─────────────────────────
 
   async getDashboardStats() {
@@ -158,7 +221,7 @@ export class AdminPanelService {
       await Promise.all([
         this.userRepo.count(),
         this.tiendaRepo.count({ where: { estado: 'pendiente' } }),
-        this.historiaRepo.count({ where: { estado: 'EN_REVISION' } }),
+        this.historiaRepo.count({ where: { estado: EstadoHistoria.EN_REVISION } }),
         this.pedidoRepo.count(),
         this.productoRepo.count({ where: { estado: EstadoProducto.PENDIENTE_REVISION } }),
       ]);
@@ -260,9 +323,14 @@ export class AdminPanelService {
   // ───────────────────────── Historias / Moderación ─────────────────────────
 
   async getHistorias(page = 1, limit = LIMITE_POR_DEFECTO) {
-    const { skip, take } = this.paginacion(page, limit);
-    return this.historiaRepo.find({ order: { fechaCreacion: 'DESC' }, skip, take });
-  }
+  const { skip, take } = this.paginacion(page, limit);
+  return this.historiaRepo.find({
+    relations: { producto: true, vendedor: true },
+    order: { fechaCreacion: 'DESC' },
+    skip,
+    take,
+  });
+}
 
   async moderarHistoria(
     id: string,
@@ -276,9 +344,9 @@ export class AdminPanelService {
         `Las observaciones no pueden superar ${OBSERVACIONES_MAX} caracteres`,
       );
     }
-    if (estado === 'RECHAZADA' && !observaciones) {
-      throw new BadRequestException('Debe indicar el motivo del rechazo');
-    }
+    if (estado === EstadoHistoria.RECHAZADA && !observaciones) {
+  throw new BadRequestException('Debe indicar el motivo del rechazo');
+}
 
     const res = await this.historiaRepo.update(id, {
       estado,
@@ -693,6 +761,10 @@ export class AdminPanelService {
       estadoLiquidacion: item.estadoLiquidacion,
       fechaEmision: item.fechaEmision,
       fechaLiquidacion: item.fechaLiquidacion,
+      facturaSriId: item.facturaSriId ?? null,
+      sriNumeroFactura: item.sriNumeroFactura ?? null,
+      sriClaveAcceso: item.sriClaveAcceso ?? null,
+      sriEstado: item.sriEstado ?? null,
       tienda: item.tienda
         ? {
             id: item.tienda.id,
@@ -823,4 +895,472 @@ export class AdminPanelService {
 
     return this.formatearComision(actualizada);
   }
+
+    async getSolicitudesPerfil(page = 1, limit = LIMITE_POR_DEFECTO) {
+      const { skip, take } = this.paginacion(page, limit);
+      return this.solicitudPerfilRepo.find({
+        relations: { vendedor: true },
+        order: { fechaCreacion: 'DESC' },
+        skip,
+        take,
+      });
+    }
+
+    async moderarSolicitudPerfil(
+    id: string,
+    estado: EstadoSolicitud.APROBADA | EstadoSolicitud.RECHAZADA,
+    respuestaAdmin: string | undefined,
+    adminId: string,
+  ) {
+    const respuesta = respuestaAdmin?.trim();
+    if (respuesta && respuesta.length > OBSERVACIONES_MAX) {
+      throw new BadRequestException(
+        `La respuesta no puede superar ${OBSERVACIONES_MAX} caracteres`,
+      );
+    }
+    if (estado === EstadoSolicitud.RECHAZADA && !respuesta) {
+      throw new BadRequestException('Debe indicar el motivo del rechazo');
+    }
+
+    const solicitud = await this.solicitudPerfilRepo.findOne({ where: { id } });
+    if (!solicitud) {
+      throw new NotFoundException(`Solicitud con ID ${id} no encontrada`);
+    }
+    if (solicitud.estado !== EstadoSolicitud.PENDIENTE) {
+      throw new BadRequestException('Esta solicitud ya fue revisada');
+    }
+
+    await this.dataSource.transaction(async (manager) => {
+      if (estado === EstadoSolicitud.APROBADA) {
+        if (!CAMPOS_PERFIL_PERMITIDOS.has(solicitud.campoAModificar)) {
+          throw new BadRequestException(
+            `Campo no permitido: ${solicitud.campoAModificar}`,
+          );
+        }
+        await manager.update(PerfilVendedorEntity, solicitud.vendedorId, {
+          [solicitud.campoAModificar]: solicitud.nuevoValor,
+        });
+      }
+
+      await manager.update(SolicitudPerfilEntity, id, {
+        estado,
+        ...(respuesta ? { respuestaAdmin: respuesta } : {}),
+      });
+    });
+
+    await this.auditar(adminId, {
+      accion: 'PERFIL_SOLICITUD_MODERADA' as AccionAuditoria,
+      entidad: 'solicitud_perfil' as EntidadAuditada,
+      entidadId: id,
+      detalle: {
+        estado,
+        campo: solicitud.campoAModificar,
+        ...(respuesta ? { respuestaAdmin: respuesta } : {}),
+      },
+    });
+
+    return this.solicitudPerfilRepo.findOne({
+      where: { id },
+      relations: { vendedor: true },
+    });
+  }
+
+  async generarPdfComision(id: string): Promise<{ buffer: Buffer; filename: string }> {
+  const comision = await this.comisionRepo.findOne({
+    where: { id },
+    relations: { tienda: true, pedido: true },
+  });
+
+  if (!comision) {
+    throw new NotFoundException(`Liquidación con ID ${id} no encontrada`);
+  }
+
+  const fmtFecha = (d: Date | string | null | undefined) => {
+    if (!d) return '—';
+    return new Intl.DateTimeFormat('es-EC', {
+      timeZone: 'America/Guayaquil',
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(new Date(d));
+  };
+
+  const money = (n: number | string) => `$${Number(n).toFixed(2)}`;
+  const esLiquidado = comision.estadoLiquidacion === 'LIQUIDADO';
+
+  // Ruta segura del logo en backend/assets/logo.jpg (o .png)
+  const logoCandidates = [
+    path.join(process.cwd(), 'assets', 'logo.jpg'),
+    path.join(process.cwd(), 'assets', 'logo.png'),
+  ];
+  const logoPath = logoCandidates.find((p) => fs.existsSync(p));
+
+  const buffer = await new Promise<Buffer>((resolve, reject) => {
+    const doc = new PDFDocument({ size: 'A4', margins: { top: 40, bottom: 0, left: 40, right: 40 },});
+    const chunks: Buffer[] = [];
+    doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    // Paleta BigBan
+    const GREEN_DARK = '#2F3A2F';
+    const GREEN_ACCENT = '#4A6B4E';
+    const GREEN_SOFT = '#EBF2EA';
+    const BEIGE = '#F7F5EC';
+    const BORDER = '#D2DBD0';
+    const MUTED = '#5E6C5E';
+    const AMBER_BG = '#FEF3C7';
+    const AMBER_TEXT = '#92400E';
+
+    const pageW = doc.page.width;
+    const left = 40;
+    const right = pageW - 40;
+    const contentW = right - left; // 515pt en A4
+
+    // Franja superior decorativa
+    doc.rect(0, 0, pageW, 8).fill(GREEN_ACCENT);
+
+    // --- CABECERA ---
+    let y = 32;
+    if (logoPath) {
+      doc.image(logoPath, left, y, { fit: [165, 48] });
+      doc
+        .font('Helvetica')
+        .fontSize(8.5)
+        .fillColor(MUTED)
+        .text('Fundación Horizonte Sostenible · Cuenca, Ecuador', left, y + 52);
+    } else {
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(19)
+        .fillColor(GREEN_DARK)
+        .text('BigBan', left, y + 4);
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(10.5)
+        .fillColor(GREEN_ACCENT)
+        .text('Fundación Horizonte Sostenible', left, y + 26);
+      doc
+        .font('Helvetica')
+        .fontSize(8.5)
+        .fillColor(MUTED)
+        .text('Plataforma de comercio y delivery · Cuenca, Ecuador', left, y + 42);
+    }
+
+    // Recuadro derecho: título del comprobante y estado
+    const boxW = 205;
+    const boxX = right - boxW;
+    doc.roundedRect(boxX, y, boxW, 68, 6).fillAndStroke(BEIGE, BORDER);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(8.5)
+      .fillColor(GREEN_ACCENT)
+      .text('LIQUIDACIÓN DE COMISIÓN', boxX + 12, y + 10, {
+        width: boxW - 24,
+        align: 'right',
+      });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(14)
+      .fillColor(GREEN_DARK)
+      .text(`N° ${comision.numeroFacturaPlataforma}`, boxX + 12, y + 23, {
+        width: boxW - 24,
+        align: 'right',
+      });
+
+    // Badge de estado
+    const badgeW = esLiquidado ? 82 : 80;
+    const badgeX = right - 12 - badgeW;
+    const badgeY = y + 43;
+    doc
+      .roundedRect(badgeX, badgeY, badgeW, 17, 4)
+      .fill(esLiquidado ? '#DCFCE7' : AMBER_BG);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(7.5)
+      .fillColor(esLiquidado ? '#166534' : AMBER_TEXT)
+      .text(esLiquidado ? 'LIQUIDADO' : 'PENDIENTE', badgeX, badgeY + 5, {
+        width: badgeW,
+        align: 'center',
+      });
+
+    y += 88;
+
+    // --- DOS COLUMNAS: EMISOR / COMERCIO ---
+    const colGap = 14;
+    const colW = (contentW - colGap) / 2;
+    const cardH = 82;
+
+    // Tarjeta Emisor
+    doc.roundedRect(left, y, colW, cardH, 6).fillAndStroke('#FFFFFF', BORDER);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(7.5)
+      .fillColor(GREEN_ACCENT)
+      .text('EMISOR (PLATAFORMA)', left + 12, y + 11);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(10.5)
+      .fillColor(GREEN_DARK)
+      .text('BigBan · Fundación Horizonte Sostenible', left + 12, y + 25, {
+        width: colW - 24,
+      });
+    doc
+      .font('Helvetica')
+      .fontSize(8.5)
+      .fillColor(MUTED)
+      .text('Comprobante interno de comisión tecnológica', left + 12, y + 42, {
+        width: colW - 24,
+      })
+      .text('Cuenca, Ecuador', left + 12, y + 56, { width: colW - 24 });
+
+    // Tarjeta Comercio
+    const col2X = left + colW + colGap;
+    doc.roundedRect(col2X, y, colW, cardH, 6).fillAndStroke('#FFFFFF', BORDER);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(7.5)
+      .fillColor(MUTED)
+      .text('COMERCIO / VENDEDOR', col2X + 12, y + 11);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(10.5)
+      .fillColor(GREEN_DARK)
+      .text(comision.tienda?.nombreComercial ?? 'Comercio afiliado', col2X + 12, y + 25, {
+        width: colW - 24,
+      });
+    doc
+      .font('Helvetica')
+      .fontSize(8.5)
+      .fillColor(MUTED)
+      .text(`RUC / ID: ${comision.tienda?.ruc ?? '—'}`, col2X + 12, y + 42, {
+        width: colW - 24,
+      })
+      .text(
+        `${comision.tienda?.emailComercial ?? '—'} · ${comision.tienda?.direccion ?? ''}`,
+        col2X + 12,
+        y + 56,
+        { width: colW - 24 },
+      );
+
+    y += cardH + 14;
+
+    // --- BARRA DE METADATOS ---
+    const metaH = 38;
+    doc.roundedRect(left, y, contentW, metaH, 5).fillAndStroke(BEIGE, BORDER);
+    const metaCols = [
+      {
+        label: 'PEDIDO ORIGEN',
+        value: `#${comision.pedido?.numeroPedido ?? comision.pedidoId}`,
+      },
+      { label: 'FECHA DE EMISIÓN', value: fmtFecha(comision.fechaEmision) },
+      {
+        label: 'FECHA LIQUIDACIÓN',
+        value: comision.fechaLiquidacion ? fmtFecha(comision.fechaLiquidacion) : 'Pendiente',
+      },
+      {
+        label: 'FACTURACIÓN CLIENTE',
+        value:
+          comision.emisorFacturaCliente === 'COMERCIO'
+            ? 'Comercio'
+            : 'Plataforma (terceros)',
+      },
+    ];
+    const metaW = contentW / metaCols.length;
+    metaCols.forEach((m, i) => {
+      const mx = left + i * metaW + 10;
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(6.5)
+        .fillColor(MUTED)
+        .text(m.label, mx, y + 8, { width: metaW - 14 });
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(8.5)
+        .fillColor(GREEN_DARK)
+        .text(m.value, mx, y + 20, { width: metaW - 14 });
+    });
+
+    y += metaH + 22;
+
+    // --- TABLA CONTABLE ---
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(10.5)
+      .fillColor(GREEN_DARK)
+      .text('Conciliación financiera del pedido', left, y);
+    y += 16;
+
+    // Encabezado de tabla
+    const tableHeaderH = 24;
+    doc.rect(left, y, contentW, tableHeaderH).fill(GREEN_ACCENT);
+
+    const colConceptoX = left + 10;
+    const colRefX = left + 270;
+    const colBaseX = left + 355;
+    const colMontoX = left + 425;
+
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(8)
+      .fillColor('#FFFFFF')
+      .text('CONCEPTO', colConceptoX, y + 8)
+      .text('REFERENCIA', colRefX, y + 8, { width: 75 })
+      .text('TASA', colBaseX, y + 8, { width: 60, align: 'right' })
+      .text('MONTO', colMontoX, y + 8, { width: 80, align: 'right' });
+
+    y += tableHeaderH;
+
+    // Fila 1: Venta bruta
+    const rowH = 38;
+    doc.rect(left, y, contentW, rowH).fillAndStroke('#FFFFFF', BORDER);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(9.5)
+      .fillColor(GREEN_DARK)
+      .text('Monto bruto vendido del pedido', colConceptoX, y + 9, { width: 250 });
+    doc
+      .font('Helvetica')
+      .fontSize(7.5)
+      .fillColor(MUTED)
+      .text('Total cobrado al comprador (subtotal + IVA + envío - descuentos)', colConceptoX, y + 22, {
+        width: 250,
+      });
+    doc
+      .font('Helvetica')
+      .fontSize(8.5)
+      .fillColor(MUTED)
+      .text(`#${comision.pedido?.numeroPedido ?? '—'}`, colRefX, y + 14, { width: 75 });
+    doc
+      .font('Helvetica')
+      .fontSize(8.5)
+      .fillColor(MUTED)
+      .text('100%', colBaseX, y + 14, { width: 60, align: 'right' });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(9.5)
+      .fillColor(GREEN_DARK)
+      .text(money(comision.montoBrutoPedido), colMontoX, y + 14, {
+        width: 80,
+        align: 'right',
+      });
+
+    y += rowH;
+
+    // Fila 2: Comisión BigBan
+    doc.rect(left, y, contentW, rowH).fillAndStroke(BEIGE, BORDER);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(9.5)
+      .fillColor(GREEN_ACCENT)
+      .text('Comisión plataforma BigBan', colConceptoX, y + 9, { width: 250 });
+    doc
+      .font('Helvetica')
+      .fontSize(7.5)
+      .fillColor(MUTED)
+      .text('Valor retenido por uso de plataforma según plan vigente', colConceptoX, y + 22, {
+        width: 250,
+      });
+    doc
+      .font('Helvetica')
+      .fontSize(8.5)
+      .fillColor(MUTED)
+      .text(comision.numeroFacturaPlataforma, colRefX, y + 14, { width: 75 });
+    doc
+      .font('Helvetica')
+      .fontSize(8.5)
+      .fillColor(GREEN_ACCENT)
+      .text(`${comision.porcentajeComision}%`, colBaseX, y + 14, {
+        width: 60,
+        align: 'right',
+      });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(9.5)
+      .fillColor(GREEN_ACCENT)
+      .text(`-${money(comision.montoComision)}`, colMontoX, y + 14, {
+        width: 80,
+        align: 'right',
+      });
+
+    y += rowH + 18;
+
+    // --- BLOQUE DE TOTALES ALINEADO A LA DERECHA ---
+    const totW = 245;
+    const totX = right - totW;
+
+    doc.roundedRect(totX, y, totW, 82, 6).fillAndStroke('#FFFFFF', BORDER);
+
+    doc
+      .font('Helvetica')
+      .fontSize(9)
+      .fillColor(MUTED)
+      .text('Venta bruta del pedido', totX + 12, y + 11)
+      .font('Helvetica-Bold')
+      .fillColor(GREEN_DARK)
+      .text(money(comision.montoBrutoPedido), totX + 12, y + 11, {
+        width: totW - 24,
+        align: 'right',
+      });
+
+    doc
+      .font('Helvetica')
+      .fontSize(9)
+      .fillColor(MUTED)
+      .text(`Comisión BigBan (${comision.porcentajeComision}%)`, totX + 12, y + 29)
+      .font('Helvetica-Bold')
+      .fillColor(GREEN_ACCENT)
+      .text(`-${money(comision.montoComision)}`, totX + 12, y + 29, {
+        width: totW - 24,
+        align: 'right',
+      });
+
+    // Franja destacada del neto
+    doc.roundedRect(totX, y + 48, totW, 34, 6).fill(GREEN_SOFT);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(9.5)
+      .fillColor(GREEN_DARK)
+      .text('NETO AL COMERCIO', totX + 12, y + 60);
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(13)
+      .fillColor(GREEN_DARK)
+      .text(money(comision.montoNetoComercio), totX + 12, y + 58, {
+        width: totW - 24,
+        align: 'right',
+      });
+
+    // --- PIE DE PÁGINA ---
+    const footY = doc.page.height - 72;
+    doc
+      .moveTo(left, footY)
+      .lineTo(right, footY)
+      .strokeColor(BORDER)
+      .lineWidth(0.8)
+      .stroke();
+
+    doc
+      .font('Helvetica')
+      .fontSize(7.5)
+      .fillColor(MUTED)
+      .text(
+        'Documento interno de conciliación operativa y contable entre BigBan y el comercio afiliado. Sin validez tributaria — el comprobante fiscal electrónico correspondiente se emite por separado ante el SRI.',
+        left,
+        footY + 9,
+        { width: contentW, align: 'center' },
+      )
+      .text(`Generado el ${fmtFecha(new Date())} · BigBangDelivery`, left, footY + 30, {
+        width: contentW,
+        align: 'center',
+        lineBreak: false,
+      });
+
+    doc.end();
+  });
+
+  return {
+    buffer,
+    filename: `comision-${comision.numeroFacturaPlataforma}.pdf`,
+  };
+}
 }

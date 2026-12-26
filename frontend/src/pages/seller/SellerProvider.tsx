@@ -77,6 +77,20 @@ const pedidoParaVista = (p: Pedido): Pedido => ({
 });
 const pedidosParaVista = (lista: Pedido[]) => lista.map(pedidoParaVista);
 
+const solicitudCambioParaVista = (
+  s: SolicitudActualizacionPerfil,
+): SolicitudActualizacionPerfil => ({
+  ...s,
+  fechaCreacion: stamp(new Date(s.fechaCreacion)),
+});
+
+const historiaParaVista = (
+  h: SolicitudHistoriaProducto,
+): SolicitudHistoriaProducto => ({
+  ...h,
+  fechaCreacion: stamp(new Date(h.fechaCreacion)),
+});
+
 const suscripcionParaVista = (s: SuscripcionVendedor): SuscripcionVendedor => ({
   ...s,
   fechaInicio: dateKey(new Date(s.fechaInicio)),
@@ -153,44 +167,45 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
 
   // Carga inicial desde el backend al entrar al panel con una sesión de vendedor
   useEffect(() => {
-    if (!tokenVendedor || !enPanel) return;
-    let cancelled = false;
+  if (!tokenVendedor || !enPanel) return;
+  let cancelled = false;
 
-    (async () => {
-      try {
-        const [mi, categorias] = await Promise.all([
-          sellerApi.getMiTienda(),
-          sellerApi.getCategorias(),
-        ]);
-        if (cancelled) return;
-        setCategoriasApi(categorias);
-        setMiTienda(mi.tienda);
-        setApiPlan(mi.plan ?? null);
-        setApiSubscription(mi.suscripcion ? suscripcionParaVista(mi.suscripcion) : null);
-        if (!mi.configurada) {
-          setCuenta('sin-tienda');
-          return;
-        }
-        const { perfilRes, productosRes, historiasRes, pedidosRes, solicitudesRes, facturasRes } =
-          await cargarDatosVendedor();
-        if (cancelled) return;
-        setApiProfile(perfilRes);
-        setApiProducts(productosRes.map(paraVista));
-        setApiStories(historiasRes);
-        setApiOrders(pedidosParaVista(pedidosRes));
-        setApiSolicitudes(solicitudesRes);
-        setApiFacturas(facturasRes);
-        setCuenta('lista');
-      } catch (err) {
-        if (cancelled) return;
-        notifyRef.current(extractNestErrorMessage(err), 'error');
+  (async () => {
+    try {
+      const [mi, categorias] = await Promise.all([
+        sellerApi.getMiTienda(),
+        sellerApi.getCategorias(),
+      ]);
+      if (cancelled) return;
+      setCategoriasApi(categorias);
+      setMiTienda(mi.tienda);
+      setApiPlan(mi.plan ?? null);
+      setApiSubscription(mi.suscripcion ? suscripcionParaVista(mi.suscripcion) : null);
+      if (!mi.configurada) {
+        setCuenta('sin-tienda');
+        return;
       }
-    })();
+      const { perfilRes, productosRes, historiasRes, pedidosRes, solicitudesRes, facturasRes } =
+        await cargarDatosVendedor();
+      if (cancelled) return;
+      setApiProfile(perfilRes.perfil);
+      setApiChangeRequests((perfilRes.solicitudes ?? []).map(solicitudCambioParaVista));
+      setApiProducts(productosRes.map(paraVista));
+      setApiStories(historiasRes.map(historiaParaVista));
+      setApiOrders(pedidosParaVista(pedidosRes));
+      setApiSolicitudes(solicitudesRes);
+      setApiFacturas(facturasRes);
+      setCuenta('lista');
+    } catch (err) {
+      if (cancelled) return;
+      notifyRef.current(extractNestErrorMessage(err), 'error');
+    }
+  })();
 
-    return () => {
-      cancelled = true;
-    };
-  }, [tokenVendedor, enPanel, cargarDatosVendedor]);
+  return () => {
+    cancelled = true;
+  };
+}, [tokenVendedor, enPanel, cargarDatosVendedor]);
 
   const plan: PlanSuscripcion = apiPlan ?? platform.plans[0];
   const subscription: SuscripcionVendedor = apiSubscription ?? {
@@ -253,30 +268,31 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
     categoriasApi: categoriasApi ?? [],
 
     configurarTienda: async (datos: ConfigurarTiendaPayload) => {
-      try {
-        const mi = await sellerApi.configurarTienda(datos);
-        setMiTienda(mi.tienda);
-        setApiPlan(mi.plan ?? null);
-        setApiSubscription(mi.suscripcion ? suscripcionParaVista(mi.suscripcion) : null);
-        const { perfilRes, productosRes, historiasRes, pedidosRes, solicitudesRes, facturasRes } =
-          await cargarDatosVendedor();
-        setApiProfile(perfilRes);
-        setApiProducts(productosRes.map(paraVista));
-        setApiStories(historiasRes);
-        setApiOrders(pedidosParaVista(pedidosRes));
-        setApiSolicitudes(solicitudesRes);
-        setApiFacturas(facturasRes);
-        setCuenta('lista');
-        window.scrollTo({ top: 0 });
-        notify(
-          '¡Listo! Tu tienda fue enviada a revisión. Mientras tanto puedes preparar tus productos.',
-        );
-        return true;
-      } catch (err) {
-        notify(extractNestErrorMessage(err), 'error');
-        return false;
-      }
-    },
+  try {
+    const mi = await sellerApi.configurarTienda(datos);
+    setMiTienda(mi.tienda);
+    setApiPlan(mi.plan ?? null);
+    setApiSubscription(mi.suscripcion ? suscripcionParaVista(mi.suscripcion) : null);
+    const { perfilRes, productosRes, historiasRes, pedidosRes, solicitudesRes, facturasRes } =
+      await cargarDatosVendedor();
+    setApiProfile(perfilRes.perfil);
+    setApiChangeRequests((perfilRes.solicitudes ?? []).map(solicitudCambioParaVista));
+    setApiProducts(productosRes.map(paraVista));
+    setApiStories(historiasRes.map(historiaParaVista));
+    setApiOrders(pedidosParaVista(pedidosRes));
+    setApiSolicitudes(solicitudesRes);
+    setApiFacturas(facturasRes);
+    setCuenta('lista');
+    window.scrollTo({ top: 0 });
+    notify(
+      '¡Listo! Tu tienda fue enviada a revisión. Mientras tanto puedes preparar tus productos.',
+    );
+    return true;
+  } catch (err) {
+    notify(extractNestErrorMessage(err), 'error');
+    return false;
+  }
+},
 
     notify,
 
@@ -483,7 +499,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
           historiaPropuesta: historia,
           mediaUrl,
         });
-        setApiStories((prev) => [created, ...(prev ?? [])]);
+        setApiStories((prev) => [historiaParaVista(created), ...(prev ?? [])]);
         notify('Historia enviada a revisión del administrador.');
       } catch (err) {
         notify(extractNestErrorMessage(err), 'error');
@@ -502,7 +518,9 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
           historiaPropuesta: historia,
           mediaUrl,
         });
-        setApiStories((prev) => (prev ?? []).map((s) => (s.id === storyId ? updated : s)));
+        setApiStories((prev) =>
+  (prev ?? []).map((s) => (s.id === storyId ? historiaParaVista(updated) : s)),
+);
         notify('Historia corregida y reenviada a revisión.');
         return true;
       } catch (err) {
@@ -518,7 +536,7 @@ export const SellerProvider = ({ children }: { children: ReactNode }) => {
           nuevoValor,
           justificacion,
         });
-        setApiChangeRequests((prev) => [created, ...prev]);
+        setApiChangeRequests((prev) => [solicitudCambioParaVista(created), ...prev]);
         notify('Solicitud enviada. El administrador revisará el cambio.');
       } catch (err) {
         notify(extractNestErrorMessage(err), 'error');

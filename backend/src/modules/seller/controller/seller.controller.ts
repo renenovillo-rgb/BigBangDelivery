@@ -32,12 +32,15 @@ import { CambiarAperturaDto } from '../dto/cambiar-apertura.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import 'multer';
+import { SriService } from '../sri/services/sri.service';
+import { AdminPanelService } from '../../admin-panel/admin-panel.service';
 
 @Controller('vendedor')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('vendedor')
 export class SellerController {
-  constructor(private readonly sellerService: SellerService) {}
+  constructor(private readonly sellerService: SellerService, private readonly adminPanelService: AdminPanelService,
+  private readonly sriService: SriService,) {}
 
   // Extrae el ID del usuario sin importar si jwt.strategy.ts lo guarda como 'id' o 'sub'
   private extractUserId(req: any): string {
@@ -164,5 +167,45 @@ export class SellerController {
     @Body() dto: UpdateStoryRequestDto,
   ) {
     return this.sellerService.updateHistoria(this.extractUserId(req), id, dto);
+  }
+
+  // --- LIQUIDACIONES / COMISIONES ---
+  @Get('comisiones')
+  getMisComisiones(@Req() req: any) {
+    return this.sellerService.getMisComisiones(this.extractUserId(req));
+  }
+
+  @Get('comisiones/:id/pdf')
+  async descargarPdfComision(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    await this.sellerService.validarPropiedadComision(this.extractUserId(req), id);
+    const { buffer, filename } = await this.adminPanelService.generarPdfComision(id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
+  }
+
+  @Get('comisiones/:id/sri-pdf')
+  async descargarRideComision(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const comision = await this.sellerService.validarPropiedadComision(
+      this.extractUserId(req),
+      id,
+    );
+    if (!comision.facturaSriId) {
+      throw new BadRequestException('Esta liquidación aún no tiene factura emitida al SRI.');
+    }
+    const { buffer, filename } = await this.sriService.generarRideFacturaInterno(
+      comision.facturaSriId,
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
   }
 }

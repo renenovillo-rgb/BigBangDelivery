@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3, BookOpen, Bell, LayoutDashboard, LogOut, Menu, Package, Receipt, Settings, Store, UserRound, Wrench, X,
+  FileText,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -22,6 +23,7 @@ const SECTION_TITLES: Record<string, string> = {
   ventas: 'Ventas y facturas',
   perfil: 'Mi perfil',
   ajustes: 'Ajustes',
+  comisiones: 'Liquidaciones',
 };
 
 export const SellerLayout = () => {
@@ -63,6 +65,7 @@ export const SellerLayout = () => {
       title: 'Negocio',
       items: [
         { to: '/vendedor/ventas', label: 'Ventas y facturas', icon: BarChart3 },
+        { to: '/vendedor/comisiones', label: 'Liquidaciones', icon: FileText },
         { to: '/vendedor/perfil', label: 'Mi perfil', icon: UserRound },
         { to: '/vendedor/ajustes', label: 'Ajustes', icon: Settings },
       ],
@@ -241,4 +244,3 @@ export const SellerLayout = () => {
     </div>
   );
 };
-

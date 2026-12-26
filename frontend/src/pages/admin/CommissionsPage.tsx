@@ -4,11 +4,14 @@ import {
   Building2,
   CheckCircle2,
   Clock,
+  Download,
+  FileCheck2,
   FileText,
   Percent,
   Receipt,
   RefreshCw,
   Search,
+  Send,
   Store,
   TrendingUp,
   Wallet,
@@ -152,6 +155,69 @@ export const CommissionsPage = () => {
     } finally {
       setBusyId(null);
     }
+  };
+
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [emittingSriId, setEmittingSriId] = useState<string | null>(null);
+  const [downloadingRideId, setDownloadingRideId] = useState<string | null>(null);
+
+  const handleDownloadPdf = async (target: AdminLiquidacionComision) => {
+    setDownloadingId(target.id);
+    setFeedback(null);
+    try {
+      await adminService.descargarPdfComision(target.id, target.numeroFacturaPlataforma);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: extractErrorMessage(err, 'No se pudo descargar el PDF de la comisión.'),
+      });
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleEmitSri = async (target: AdminLiquidacionComision) => {
+  setEmittingSriId(target.id);
+  setFeedback(null);
+  try {
+    const resp = await adminService.emitirSriComision(target.id);
+    const refreshed = await adminService.getComisiones();
+    setResumen(refreshed.resumen);
+    setItems(refreshed.items);
+    if (previewItem?.id === target.id) {
+      const updatedPreview = refreshed.items.find((x) => x.id === target.id) ?? null;
+      setPreviewItem(updatedPreview);
+    }
+    setFeedback({
+      type: 'success',
+      message: resp?.mensaje || `Factura SRI emitida para ${target.numeroFacturaPlataforma}.`,
+    });
+  } catch (err) {
+    setFeedback({
+      type: 'error',
+      message: extractErrorMessage(err, 'No se pudo emitir la factura de comisión al SRI.'),
+    });
+  } finally {
+    setEmittingSriId(null);
+  }
+};
+
+const handleDownloadRide = async (target: AdminLiquidacionComision) => {
+  setDownloadingRideId(target.id);
+  setFeedback(null);
+  try {
+    await adminService.descargarRideComision(
+      target.id,
+      target.sriNumeroFactura ?? target.numeroFacturaPlataforma,
+    );
+  } catch (err) {
+    setFeedback({
+      type: 'error',
+      message: extractErrorMessage(err, 'No se pudo descargar el RIDE (SRI).'),
+    });
+  } finally {
+    setDownloadingRideId(null);
+  }
   };
 
   const q = query.trim().toLowerCase();
@@ -393,6 +459,35 @@ export const CommissionsPage = () => {
               <Button variant="secondary" onClick={() => setPreviewItem(null)}>
                 Cerrar
               </Button>
+
+              <Button
+                variant="secondary"
+                disabled={downloadingId === previewItem.id}
+                onClick={() => void handleDownloadPdf(previewItem)}
+              >
+                <Download className="h-4 w-4" />
+                {downloadingId === previewItem.id ? 'Descargando…' : 'PDF Interno'}
+              </Button>
+
+              {previewItem.sriEstado === 'AUTORIZADA' && previewItem.facturaSriId ? (
+                <Button
+                  variant="secondary"
+                  disabled={downloadingRideId === previewItem.id}
+                  onClick={() => void handleDownloadRide(previewItem)}
+                >
+                  <FileCheck2 className="h-4 w-4" />
+                  {downloadingRideId === previewItem.id ? 'Descargando…' : 'Descargar RIDE (SRI)'}
+                </Button>
+              ) : (
+                <Button
+                  disabled={emittingSriId === previewItem.id}
+                  onClick={() => void handleEmitSri(previewItem)}
+                >
+                  <Send className="h-4 w-4" />
+                  {emittingSriId === previewItem.id ? 'Emitiendo al SRI…' : 'Emitir al SRI'}
+                </Button>
+              )}
+
               {previewItem.estadoLiquidacion === 'PENDIENTE' && (
                 <Button
                   disabled={busyId === previewItem.id}
@@ -525,6 +620,28 @@ export const CommissionsPage = () => {
                 )}
               </div>
             </div>
+
+            {/* Datos de facturación SRI (fuera de la barra verde) */}
+            {previewItem.sriEstado && (
+              <div className="rounded-2xl bg-[#FFFFFF] p-4 text-xs leading-relaxed text-[#2F3A2F]/80 ring-1 ring-black/5">
+                <p className="font-bold uppercase tracking-wide text-[#4A6B4E]">
+                  Comprobante electrónico SRI
+                </p>
+                <p className="mt-1">
+                  <strong>Estado SRI:</strong> {previewItem.sriEstado}
+                </p>
+                {previewItem.sriNumeroFactura && (
+                  <p>
+                    <strong>Factura SRI:</strong> {previewItem.sriNumeroFactura}
+                  </p>
+                )}
+                {previewItem.sriClaveAcceso && (
+                  <p className="mt-1 break-all font-mono text-[11px] opacity-75">
+                    <strong>Clave de acceso:</strong> {previewItem.sriClaveAcceso}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </Modal>
       )}

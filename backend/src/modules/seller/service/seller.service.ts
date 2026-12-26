@@ -22,6 +22,8 @@ import { PlanSuscripcion } from '../../../entities/plan-suscripcion.entity';
 import { User } from '../../users/entities/user.entity';
 import { ConfigurarTiendaDto } from '../dto/configurar-tienda.dto';
 import * as ExcelJS from 'exceljs';
+import { LiquidacionComision } from '../../../entities/liquidacion-comision.entity';
+import { SriService } from '../sri/services/sri.service';
 
 /** Categoría por defecto de los productos sin categoría elegida (no existe en la tabla categorias). */
 const CATEGORIA_GENERAL = 'cat-general';
@@ -74,6 +76,10 @@ export class SellerService {
     @InjectRepository(PlanSuscripcion)
     private readonly planRepo: Repository<PlanSuscripcion>,
     private readonly dataSource: DataSource,
+
+    @InjectRepository(LiquidacionComision)
+    private readonly comisionRepo: Repository<LiquidacionComision>,
+    private readonly sriService: SriService,
   ) {}
 
   /**
@@ -939,5 +945,104 @@ export class SellerService {
 
     historia.estado = EstadoHistoria.EN_REVISION;
     return this.solicitudHistoriaRepo.save(historia);
+  }
+
+  // ==========================================
+  // 4. LIQUIDACIONES Y COMISIONES DEL VENDEDOR
+  // ==========================================
+
+  private async getTiendaAutenticada(usuarioId: string): Promise<Tienda> {
+    const tienda = await this.tiendaRepo.findOne({ where: { vendedorId: usuarioId } });
+    if (!tienda) {
+      throw new NotFoundException('Primero configura tu tienda.');
+    }
+    return tienda;
+  }
+
+  async getMisComisiones(usuarioId: string) {
+    const tienda = await this.getTiendaAutenticada(usuarioId);
+    const redondear = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+    const items = await this.comisionRepo.find({
+      where: { tiendaId: tienda.id },
+      relations: { tienda: true, pedido: true },
+      order: { fechaEmision: 'DESC' },
+    });
+
+    const resumen = items.reduce(
+      (acc, it) => {
+        const bruto = Number(it.montoBrutoPedido ?? 0);
+        const com = Number(it.montoComision ?? 0);
+        const neto = Number(it.montoNetoComercio ?? 0);
+
+        acc.totalBrutoVendido += bruto;
+        acc.totalComisiones += com;
+        acc.totalNeto += neto;
+        if (it.estadoLiquidacion === 'LIQUIDADO') {
+          acc.totalLiquidado += neto;
+          acc.cantidadLiquidadas += 1;
+        } else {
+          acc.totalPendiente += neto;
+          acc.cantidadPendientes += 1;
+        }
+        return acc;
+      },
+      {
+        totalBrutoVendido: 0,
+        totalComisiones: 0,
+        totalNeto: 0,
+        totalPendiente: 0,
+        totalLiquidado: 0,
+        cantidadTotal: items.length,
+        cantidadPendientes: 0,
+        cantidadLiquidadas: 0,
+      },
+    );
+
+    return {
+      resumen: {
+        ...resumen,
+        totalBrutoVendido: redondear(resumen.totalBrutoVendido),
+        totalComisiones: redondear(resumen.totalComisiones),
+        totalNeto: redondear(resumen.totalNeto),
+        totalPendiente: redondear(resumen.totalPendiente),
+        totalLiquidado: redondear(resumen.totalLiquidado),
+      },
+      items: items.map((item) => ({
+        id: item.id,
+        numeroFacturaPlataforma: item.numeroFacturaPlataforma,
+        pedidoId: item.pedidoId,
+        numeroPedido: item.pedido?.numeroPedido ?? item.pedidoId,
+        montoBrutoPedido: Number(item.montoBrutoPedido),
+        porcentajeComision: Number(item.porcentajeComision),
+        montoComision: Number(item.montoComision),
+        montoNetoComercio: Number(item.montoNetoComercio),
+        estadoLiquidacion: item.estadoLiquidacion,
+        emisorFacturaCliente: item.emisorFacturaCliente,
+        fechaEmision: item.fechaEmision,
+        fechaLiquidacion: item.fechaLiquidacion,
+        facturaSriId: item.facturaSriId ?? null,
+        sriNumeroFactura: item.sriNumeroFactura ?? null,
+        sriClaveAcceso: item.sriClaveAcceso ?? null,
+        sriEstado: item.sriEstado ?? null,
+      })),
+    };
+  }
+
+  /** Verifica que la liquidación pertenezca a la tienda del vendedor logueado. */
+  async validarPropiedadComision(usuarioId: string, comisionId: string) {
+    const tienda = await this.getTiendaAutenticada(usuarioId);
+    const comision = await this.comisionRepo.findOne({
+      where: { id: comisionId },
+      relations: { tienda: true, pedido: true },
+    });
+
+    if (!comision) {
+      throw new NotFoundException('La liquidación solicitada no existe.');
+    }
+    if (comision.tiendaId !== tienda.id) {
+      throw new ForbiddenException('No tienes permisos para acceder a esta liquidación.');
+    }
+    return comision;
   }
 }

@@ -96,4 +96,16 @@ export class LiquidacionComision {
 
   @Column({ name: 'fecha_liquidacion', type: 'timestamptz', nullable: true })
   fechaLiquidacion: Date | null;
+
+  @Column({ name: 'factura_sri_id', type: 'uuid', nullable: true })
+  facturaSriId: string | null;
+
+  @Column({ name: 'sri_numero_factura', type: 'varchar', length: 20, nullable: true })
+  sriNumeroFactura: string | null;
+
+  @Column({ name: 'sri_clave_acceso', type: 'varchar', length: 49, nullable: true })
+  sriClaveAcceso: string | null;
+
+  @Column({ name: 'sri_estado', type: 'varchar', length: 20, nullable: true })
+  sriEstado: string | null;
 }

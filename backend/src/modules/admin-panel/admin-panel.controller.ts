@@ -11,6 +11,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
@@ -24,6 +25,8 @@ import { CreateCategoriaDto, UpdateCategoriaDto } from './dto/categoria.dto';
 import { UpdateEstadoUsuarioDto } from './dto/update-estado-usuario.dto';
 import { ModerarProductoDto } from './dto/moderar-producto.dto';
 import { ESTADOS_MODERACION, type EstadoModeracion } from './admin-panel.service';
+import { ModerarSolicitudPerfilDto } from './dto/moderar-solicitud-perfil.dto';
+import type { Response } from 'express';
 
 // Declarada localmente (no importada) para ser segura con isolatedModules + emitDecoratorMetadata.
 interface AuthenticatedRequest {
@@ -189,5 +192,60 @@ export class AdminPanelController {
     @Req() req: AuthenticatedRequest,
   ) {
     return this.adminService.liquidarComision(id, adminIdDe(req));
+  }
+
+  @Get('profile-requests')
+  getSolicitudesPerfil(
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit: number,
+  ) {
+    return this.adminService.getSolicitudesPerfil(page, limit);
+  }
+
+  @Patch('profile-requests/:id/moderate')
+  moderarSolicitudPerfil(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ModerarSolicitudPerfilDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.adminService.moderarSolicitudPerfil(
+      id,
+      dto.estado,
+      dto.respuestaAdmin,
+      adminIdDe(req),
+    );
+  }
+
+  @Get('commissions/:id/pdf')
+  async descargarPdfComision(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, filename } = await this.adminService.generarPdfComision(id);
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Content-Length': buffer.length,
+    });
+    res.end(buffer);
+  }
+
+  @Post('commissions/:id/emit-sri')
+  emitirSriComision(@Param('id', ParseUUIDPipe) id: string) {
+    return this.adminService.emitirSriComision(id);
+  }
+
+  @Get('commissions/:id/sri-pdf')
+  async descargarRideComision(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, filename } = await this.adminService.generarRideComision(id);
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Content-Length': buffer.length,
+    });
+    res.end(buffer);
   }
 }

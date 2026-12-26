@@ -121,9 +121,9 @@ export class Pedido {
   @OneToMany(() => DetallePedido, (detalle) => detalle.pedido)
   items?: DetallePedido[];
 
-  @CreateDateColumn({ name: 'fecha_creacion' })
+  @CreateDateColumn({ type: 'timestamptz', name: 'fecha_creacion' })
   fechaCreacion: Date;
 
-  @UpdateDateColumn({ name: 'fecha_actualizacion', nullable: true })
-  fechaActualizacion?: Date;
+  @UpdateDateColumn({ type: 'timestamptz', name: 'fecha_actualizacion' })
+  fechaActualizacion: Date;
 }

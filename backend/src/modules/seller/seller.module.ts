@@ -10,6 +10,9 @@ import { Tienda } from '../../entities/tienda.entity';
 import { Categoria } from '../../entities/categoria.entity';
 import { SuscripcionVendedor } from '../../entities/suscripcion-vendedor.entity';
 import { PlanSuscripcion } from '../../entities/plan-suscripcion.entity';
+import { LiquidacionComision } from '../../entities/liquidacion-comision.entity';
+import { AdminPanelModule } from '../admin-panel/admin-panel.module';
+import { SriModule } from './sri/sri.module';
 
 @Module({
   imports: [
@@ -22,7 +25,10 @@ import { PlanSuscripcion } from '../../entities/plan-suscripcion.entity';
       Categoria,
       SuscripcionVendedor,
       PlanSuscripcion,
+      LiquidacionComision,
     ]),
+    AdminPanelModule,
+    SriModule,
   ],
   controllers: [SellerController],
   providers: [SellerService],

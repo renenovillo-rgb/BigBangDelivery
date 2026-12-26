@@ -320,8 +320,12 @@ export const sellerApi = {
 
   // --- PERFIL ---
   // El backend responde { perfil, solicitudes }: aquí se devuelve solo el perfil.
+  // --- PERFIL ---
   getPerfil: async () =>
-    (await request<{ perfil: PerfilVendedor }>('/vendedor/perfil')).perfil,
+    request<{
+      perfil: PerfilVendedor;
+      solicitudes: SolicitudActualizacionPerfil[];
+    }>('/vendedor/perfil'),
 
   solicitarCambioPerfil: (dto: CreateProfileChangePayload) =>
     request<SolicitudActualizacionPerfil>('/vendedor/perfil/solicitud-cambio', {

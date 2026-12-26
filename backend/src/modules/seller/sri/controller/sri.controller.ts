@@ -34,7 +34,7 @@ export class SriController {
   @Get()
   listar(@Req() req: any) {
     return this.sriService.listarFacturas(this.extractUserId(req));
-  }
+  } 
 
   @Get(':id/xml')
   obtenerXml(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) {

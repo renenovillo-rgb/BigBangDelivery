@@ -40,6 +40,8 @@ export interface AdminTienda extends Tienda {
   vendedor?: Pick<Usuario, 'id' | 'nombres' | 'apellidos' | 'email'>;
 }
 
+export type EstadoSolicitudPerfil = 'PENDIENTE' | 'APROBADA' | 'RECHAZADA';
+
 /**
  * Respuesta al cambiar el estado de una tienda o categoría: incluye cuántos productos
  * publicados dejan de verse (o vuelven a verse) en el catálogo con ese cambio.
@@ -54,17 +56,37 @@ export type AccionAuditoria =
   | 'USUARIO_ESTADO'
   | 'PEDIDO_CANCELADO'
   | 'PRODUCTO_MODERADO'
-  | 'COMISION_LIQUIDADA';
+  | 'COMISION_LIQUIDADA'
+  | 'PERFIL_SOLICITUD_MODERADA';
 
 export interface RegistroAuditoria {
   id: string;
   adminId: string | null;
   admin?: Pick<Usuario, 'id' | 'nombres' | 'apellidos'> | null;
   accion: AccionAuditoria;
-  entidad: 'tienda' | 'historia' | 'categoria' | 'usuario' | 'pedido' | 'producto' | 'comision';
+  entidad: 'tienda' | 'historia' | 'categoria' | 'usuario' | 'pedido' | 'producto' | 'comision' | 'solicitud_perfil';
   entidadId: string;
   detalle: Record<string, unknown>;
   fecha: string;
+}
+
+export interface AdminSolicitudPerfil {
+  id: string;
+  vendedorId: string;
+  campoAModificar: string;
+  valorActual: string;
+  nuevoValor: string;
+  justificacion: string;
+  estado: EstadoSolicitudPerfil;
+  respuestaAdmin?: string | null;
+  fechaCreacion: string;
+  fechaActualizacion: string;
+  vendedor?: {
+    id: string;
+    nombreComercial?: string | null;
+    email?: string | null;
+    identificacionFiscal?: string | null;
+  };
 }
 
 export type AdminUsuario = Omit<Usuario, 'numeroCedula' | 'telefono'> & {
@@ -109,6 +131,10 @@ export interface AdminLiquidacionComision {
   estadoLiquidacion: EstadoLiquidacionComision;
   fechaEmision: string;
   fechaLiquidacion: string | null;
+  facturaSriId?: string | null;
+  sriNumeroFactura?: string | null;
+  sriClaveAcceso?: string | null;
+  sriEstado?: string | null;
   tienda?: {
     id: string;
     nombreComercial: string;
@@ -321,4 +347,90 @@ export const adminService = {
     requestJson<AdminLiquidacionComision>(`/admin/commissions/${id}/liquidate`, {
       method: 'PATCH',
     }),
+
+  // Solicitudes de cambio fiscal y perfil
+  getSolicitudesPerfil: (): Promise<AdminSolicitudPerfil[]> =>
+    requestJson<AdminSolicitudPerfil[]>('/admin/profile-requests'),
+
+  moderarSolicitudPerfil: (
+    id: string,
+    estado: 'APROBADA' | 'RECHAZADA',
+    respuestaAdmin?: string,
+  ): Promise<AdminSolicitudPerfil> => {
+    const trimmed = respuestaAdmin?.trim();
+    return requestJson<AdminSolicitudPerfil>(`/admin/profile-requests/${id}/moderate`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        estado,
+        ...(trimmed ? { respuestaAdmin: trimmed } : {}),
+      }),
+    });
+  },
+
+  descargarPdfComision: async (id: string, numeroFactura: string): Promise<void> => {
+    const res = await fetch(`${API_URL}/admin/commissions/${id}/pdf`, {
+      method: 'GET',
+      headers: getHeaders(),
+    });
+
+    if (res.status === 401) {
+      throw new Error('Tu sesión ha expirado o no has iniciado sesión como administrador.');
+    }
+    if (!res.ok) {
+      const raw = await res.text().catch(() => '');
+      throw new Error(parseBackendError(raw, res.status, `/admin/commissions/${id}/pdf`));
+    }
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `comision-${numeroFactura}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  emitirSriComision: async (id: string) => {
+    const res = await fetch(`${API_URL}/admin/commissions/${id}/emit-sri`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+
+    if (res.status === 401) {
+      throw new Error('Tu sesión ha expirado o no has iniciado sesión como administrador.');
+    }
+    if (!res.ok) {
+      const raw = await res.text().catch(() => '');
+      throw new Error(parseBackendError(raw, res.status, `/admin/commissions/${id}/emit-sri`));
+    }
+
+    return res.json();
+  },
+
+  descargarRideComision: async (id: string, numeroFactura: string): Promise<void> => {
+    const res = await fetch(`${API_URL}/admin/commissions/${id}/sri-pdf`, {
+      method: 'GET',
+      headers: getHeaders(),
+    });
+
+    if (res.status === 401) {
+      throw new Error('Tu sesión ha expirado o no has iniciado sesión como administrador.');
+    }
+    if (!res.ok) {
+      const raw = await res.text().catch(() => '');
+      throw new Error(parseBackendError(raw, res.status, `/admin/commissions/${id}/sri-pdf`));
+    }
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `RIDE-COM-${numeroFactura}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
 };

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { BookOpen, ClipboardCheck, Clock, Package, RefreshCw, Store, UserRound } from 'lucide-react';
+import { BookOpen, ClipboardCheck, Package, RefreshCw, Store, UserRound } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import {
   adminService,
   type AdminProducto,
+  type AdminSolicitudPerfil,
   type AdminTienda,
 } from '../../services/admin.service';
 import type { SolicitudHistoriaProducto } from '../../types';
@@ -29,6 +30,14 @@ import {
   normalizeEstado,
   prettyStamp,
 } from './components/utils';
+
+  const CAMPOS_LABEL: Record<string, string> = {
+    telefono: 'Teléfono',
+    email: 'Correo electrónico',
+    identificacionFiscal: 'Identificación fiscal (RUC/Cédula)',
+    direccionNegocio: 'Dirección del negocio',
+    nombreComercial: 'Nombre comercial',
+  };
 
 type Tab = 'productos' | 'tiendas' | 'historias' | 'perfiles';
 type VistaProductos = 'revision' | 'publicados';
@@ -64,8 +73,7 @@ const TABS: TabConfig[] = [
     id: 'perfiles',
     label: 'Cambios fiscales y perfil',
     icon: UserRound,
-    empty: 'Las solicitudes de cambio fiscal y de perfil estarán disponibles próximamente.',
-    soon: true,
+    empty: 'No hay solicitudes de cambio fiscal o de perfil pendientes.',
   },
 ];
 
@@ -83,17 +91,21 @@ export const ApprovalsPage = () => {
     null,
   );
 
+  const [solicitudesPerfil, setSolicitudesPerfil] = useState<AdminSolicitudPerfil[]>([]);
+
   const reloadQueue = useCallback(async () => {
     setLoading(true);
     try {
-      const [tiendasData, historiasData, productosData] = await Promise.all([
+      const [tiendasData, historiasData, productosData, perfilesData] = await Promise.all([
         adminService.getTiendas(),
         adminService.getHistorias(),
         adminService.getProductosModeracion('PENDIENTE_REVISION'),
+        adminService.getSolicitudesPerfil(),
       ]);
       setTiendas(tiendasData);
       setHistorias(historiasData);
       setProductosEnRevision(productosData);
+      setSolicitudesPerfil(perfilesData);
       setProductosPublicados(null);
     } catch (err) {
       setFeedback({
@@ -109,15 +121,17 @@ export const ApprovalsPage = () => {
     let cancelled = false;
     const init = async () => {
       try {
-        const [tiendasData, historiasData, productosData] = await Promise.all([
+        const [tiendasData, historiasData, productosData, perfilesData] = await Promise.all([
           adminService.getTiendas(),
           adminService.getHistorias(),
           adminService.getProductosModeracion('PENDIENTE_REVISION'),
+          adminService.getSolicitudesPerfil(),
         ]);
         if (cancelled) return;
         setTiendas(tiendasData);
         setHistorias(historiasData);
         setProductosEnRevision(productosData);
+        setSolicitudesPerfil(perfilesData);
       } catch (err) {
         if (!cancelled) {
           setFeedback({
@@ -145,6 +159,11 @@ export const ApprovalsPage = () => {
     [historias],
   );
 
+  const pendingProfileRequests = useMemo(
+    () => solicitudesPerfil.filter((s) => s.estado === 'PENDIENTE'),
+    [solicitudesPerfil],
+  );
+
   const storeByVendorId = useMemo(
     () => new Map(tiendas.map((tienda) => [tienda.vendedorId, tienda])),
     [tiendas],
@@ -154,7 +173,41 @@ export const ApprovalsPage = () => {
     productos: productosEnRevision.length,
     tiendas: pendingStores.length,
     historias: pendingStories.length,
-    perfiles: 0,
+    perfiles: pendingProfileRequests.length,
+  };
+
+  const handleProfileRequestDecision = async (
+    solicitud: AdminSolicitudPerfil,
+    estado: 'APROBADA' | 'RECHAZADA',
+    respuestaAdmin?: string,
+  ) => {
+    setBusyId(solicitud.id);
+    setFeedback(null);
+    try {
+      const updated = await adminService.moderarSolicitudPerfil(
+        solicitud.id,
+        estado,
+        respuestaAdmin,
+      );
+      setSolicitudesPerfil((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setFeedback({
+        type: 'success',
+        message:
+          estado === 'APROBADA'
+            ? 'La solicitud de cambio fue aprobada y el perfil del vendedor fue actualizado.'
+            : 'La solicitud de cambio fue rechazada. El vendedor verá el motivo.',
+      });
+      await refreshPendingCount();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: extractErrorMessage(err, 'No se pudo moderar la solicitud de perfil.'),
+      });
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const requested = params.get('tab') as Tab | null;
@@ -473,17 +526,71 @@ export const ApprovalsPage = () => {
             );
           })}
 
-        {tab === 'perfiles' && (
-          <EmptyState
-            icon={Clock}
-            title="Próximamente"
-            text="La moderación de solicitudes de cambios fiscales y perfil público se habilitará en cuanto se incorpore su entidad en el backend."
-          />
+        {tab === 'perfiles' &&
+  pendingProfileRequests.map((solicitud) => {
+    const store = storeByVendorId.get(solicitud.vendedorId);
+    const nombreTienda =
+      store?.nombreComercial || solicitud.vendedor?.nombreComercial || 'Vendedor';
+    const campoLabel =
+      CAMPOS_LABEL[solicitud.campoAModificar] || solicitud.campoAModificar;
+
+    return (
+      <Card key={solicitud.id} className="p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <Avatar name={nombreTienda} />
+            <div className="min-w-0">
+              <p className="truncate font-bold text-[#2F3A2F]">{nombreTienda}</p>
+              <p className="text-xs text-[#2F3A2F]/55">
+                {campoLabel} · enviada el {prettyStamp(solicitud.fechaCreacion)}
+              </p>
+            </div>
+          </div>
+          <Pill tone="amber">Pendiente</Pill>
+        </div>
+
+        <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+          <div>
+            <dt className="text-xs font-bold uppercase tracking-wide text-[#6B7A6B]">
+              Valor actual
+            </dt>
+            <dd className="text-[#2F3A2F]/70 line-through">{solicitud.valorActual || '—'}</dd>
+          </div>
+          <div>
+            <dt className="text-xs font-bold uppercase tracking-wide text-[#6B7A6B]">
+              Nuevo valor solicitado
+            </dt>
+            <dd className="font-semibold text-[#2F3A2F]">{solicitud.nuevoValor}</dd>
+          </div>
+        </dl>
+
+        {solicitud.justificacion && (
+          <p className="mt-3 rounded-2xl bg-[#F7F5EC] p-3 text-xs leading-relaxed text-[#2F3A2F]/75">
+            <span className="font-bold">Justificación:</span> {solicitud.justificacion}
+          </p>
         )}
 
-        {tab !== 'perfiles' && counts[tab] === 0 && !(tab === 'productos' && vista === 'publicados') && (
-          <EmptyState icon={ClipboardCheck} title="Todo al día" text={currentTab.empty} />
-        )}
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-[#2F3A2F]/10 pt-3">
+          <ReviewActions
+            busy={busyId === solicitud.id}
+            approveLabel="Aprobar cambio"
+            approveTitle={`Aprobar cambio de ${campoLabel.toLowerCase()}`}
+            approveSubtitle={`Se actualizará el perfil de “${nombreTienda}” con el nuevo valor.`}
+            rejectLabel="Rechazar"
+            onApprove={() => handleProfileRequestDecision(solicitud, 'APROBADA')}
+            onReject={(reason) => handleProfileRequestDecision(solicitud, 'RECHAZADA', reason)}
+            reasonTitle={`Rechazar solicitud de “${nombreTienda}”`}
+            reasonSubtitle="El vendedor verá este motivo en su perfil."
+            reasonHint="Ej: la identificación fiscal no coincide con el documento adjunto."
+          />
+        </div>
+      </Card>
+    );
+  })}
+
+        {counts[tab] === 0 && !(tab === 'productos' && vista === 'publicados') && (
+  <EmptyState icon={ClipboardCheck} title="Todo al día" text={currentTab.empty} />
+)}
       </div>
 
       {aRetirar && (

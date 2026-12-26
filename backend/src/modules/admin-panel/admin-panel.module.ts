@@ -12,6 +12,10 @@ import { LiquidacionComision } from '../../entities/liquidacion-comision.entity'
 import { User } from '../users/entities/user.entity';
 import { ProductoEntity } from '../seller/entities/product.entity';
 import { AuditoriaAdmin } from '../../entities/auditoria-admin.entity';
+import { SolicitudHistoriaEntity } from '../seller/entities/solicitud-historia.entity';
+import { PerfilVendedorEntity } from '../seller/entities/perfil-vendedor.entity';
+import { SolicitudPerfilEntity } from '../seller/entities/solicitud-perfil.entity';
+import { SriModule } from '../seller/sri/sri.module';
 
 @Module({
   imports: [
@@ -26,9 +30,14 @@ import { AuditoriaAdmin } from '../../entities/auditoria-admin.entity';
       User,
       ProductoEntity,
       AuditoriaAdmin,
+      SolicitudHistoriaEntity,
+      SolicitudPerfilEntity,
+      PerfilVendedorEntity,
     ]),
+    SriModule,
   ],
   controllers: [AdminPanelController],
   providers: [AdminPanelService],
+  exports: [AdminPanelService],
 })
 export class AdminPanelModule {}

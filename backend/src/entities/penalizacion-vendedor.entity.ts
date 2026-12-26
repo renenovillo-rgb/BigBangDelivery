@@ -56,6 +56,6 @@ export class PenalizacionVendedor {
   @Column({ type: 'text', nullable: true })
   detalle: string | null;
 
-  @CreateDateColumn({ name: 'fecha_creacion' })
+  @CreateDateColumn({ type: 'timestamptz', name: 'fecha_creacion' })
   fechaCreacion: Date;
 }

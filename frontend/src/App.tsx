@@ -39,6 +39,7 @@ import OrdersPage from './pages/admin/OrdersPage';
 import SubscriptionsPage from './pages/admin/SubscriptionsPage';
 import CommissionsPage from './pages/admin/CommissionsPage';
 import { RequireSellerRoute } from './pages/seller/components/RequireSellerRoute';
+import { SellerCommissionsPage } from './pages/seller/SellerCommissionsPage';
 
 function App() {
   return (
@@ -96,6 +97,7 @@ function App() {
                   <Route path="productos" element={<SellerProductsPage />} />
                   <Route path="historias" element={<SellerStoriesPage />} />
                   <Route path="ventas" element={<SellerSalesPage />} />
+                  <Route path="comisiones" element={<SellerCommissionsPage />} />
                   <Route path="perfil" element={<SellerProfilePage />} />
                   <Route path="ajustes" element={<SellerSettingsPage />} />
                   <Route index element={<Navigate to="/vendedor/resumen" replace />} />
