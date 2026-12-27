@@ -23,7 +23,6 @@ import { User } from '../../users/entities/user.entity';
 import { ConfigurarTiendaDto } from '../dto/configurar-tienda.dto';
 import * as ExcelJS from 'exceljs';
 import { LiquidacionComision } from '../../../entities/liquidacion-comision.entity';
-import { SriService } from '../sri/services/sri.service';
 
 /** Categoría por defecto de los productos sin categoría elegida (no existe en la tabla categorias). */
 const CATEGORIA_GENERAL = 'cat-general';
@@ -79,7 +78,6 @@ export class SellerService {
 
     @InjectRepository(LiquidacionComision)
     private readonly comisionRepo: Repository<LiquidacionComision>,
-    private readonly sriService: SriService,
   ) {}
 
   /**
@@ -851,6 +849,23 @@ export class SellerService {
         fallidos: errores.length,
         errores,
       };
+    }
+
+    // Validar límite de productos del plan activo antes de guardar
+    const { plan: planActivo } = await this.getMiTienda(usuarioId);
+    if (planActivo && Number.isFinite(planActivo.limiteProductos)) {
+      const productosActuales = await this.productoRepo.count({
+        where: {
+          vendedorId: perfil.id,
+          estado: Not(EstadoProducto.DESACTIVADO),
+        },
+      });
+      if (productosActuales + productosValidos.length > planActivo.limiteProductos) {
+        const cupoDisponible = Math.max(0, planActivo.limiteProductos - productosActuales);
+        throw new BadRequestException(
+          `La carga masiva supera el límite de tu plan ${planActivo.nombre} (${planActivo.limiteProductos} productos). Actualmente tienes ${productosActuales} y solo dispones de ${cupoDisponible} cupo(s) disponible(s).`,
+        );
+      }
     }
 
     // Si todas las filas son válidas, guardamos en una sola transacción

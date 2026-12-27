@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In, LessThan, Not, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, LessThan, Not, Repository } from 'typeorm';
 import {
   Pedido,
   type CanceladoPor,
@@ -474,9 +474,6 @@ export class PedidosService {
       }
 
       const detalles = await manager.find(DetallePedido, { where: { pedidoId: id } });
-      if (dto.reponerStock) {
-        await reponerStock(manager, detalles);
-      }
 
       pedido.items = detalles;
       pedido.tienda = tienda;
@@ -496,7 +493,7 @@ export class PedidosService {
       );
     }
 
-    // Si la NC quedó autorizada, actualizamos estadoPago e historial del pedido
+    // Si la NC quedó autorizada, actualizamos estadoPago, historial y reponemos stock (si aplica)
     if (respNc.factura.estadoSri === 'AUTORIZADA') {
       const historialActual = this.historialBase(pedido);
       historialActual.push({
@@ -506,9 +503,18 @@ export class PedidosService {
         nota: `Nota de Crédito ${respNc.factura.numeroFactura} emitida. Motivo: ${motivoLimpio}`,
       });
 
+      await this.dataSource.transaction(async (manager) => {
+        if (dto.reponerStock) {
+          await reponerStock(manager, detalles);
+        }
+        await manager.update(Pedido, pedido.id, {
+          estadoPago: 'reembolsado',
+          historialEstados: historialActual,
+        });
+      });
+
       pedido.estadoPago = 'reembolsado';
       pedido.historialEstados = historialActual;
-      await this.pedidoRepo.save(pedido);
     }
 
     return {
@@ -567,6 +573,7 @@ export class PedidosService {
     const facturas = await this.dataSource.getRepository(FacturaSriEntity).find({
       where: {
         pedidoId: In(pedidoIds),
+        vendedorId: Not(IsNull()),
         tipoComprobante: '01',
         estadoSri: EstadoComprobanteSri.AUTORIZADA,
       },

@@ -1,41 +1,10 @@
 import { useEffect, useState } from 'react';
 import { BadgeCheck, Clock, Download, FileCheck2 } from 'lucide-react';
-
-interface SellerComision {
-  id: string;
-  numeroFacturaPlataforma: string;
-  numeroPedido: string;
-  montoBrutoPedido: number;
-  porcentajeComision: number;
-  montoComision: number;
-  montoNetoComercio: number;
-  estadoLiquidacion: 'PENDIENTE' | 'LIQUIDADO';
-  fechaEmision: string;
-  fechaLiquidacion: string | null;
-  facturaSriId: string | null;
-  sriNumeroFactura: string | null;
-  sriEstado: string | null;
-}
-
-interface ResumenComisiones {
-  totalBrutoVendido: number;
-  totalComisiones: number;
-  totalNeto: number;
-  totalPendiente: number;
-  totalLiquidado: number;
-  cantidadTotal: number;
-  cantidadPendientes: number;
-  cantidadLiquidadas: number;
-}
-
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3000/api';
-const authHeaders = (): Record<string, string> => {
-  const token =
-    localStorage.getItem('tokenAcceso') ??
-    localStorage.getItem('access_token') ??
-    localStorage.getItem('token');
-  return token ? { Authorization: `Bearer ${token}` } : {};
-};
+import {
+  sellerApi,
+  type ResumenComisiones,
+  type SellerComision,
+} from './services/sellerApi';
 
 const money = (n: number) => `$${Number(n).toFixed(2)}`;
 const fmtFecha = (iso: string) =>
@@ -53,28 +22,26 @@ export const SellerCommissionsPage = () => {
   useEffect(() => {
     (async () => {
       try {
-        const res = await fetch(`${API_URL}/vendedor/comisiones`, {
-          headers: authHeaders(),
-        });
-        if (!res.ok) throw new Error('No se pudieron cargar tus liquidaciones.');
-        const data = await res.json();
+        const data = await sellerApi.getComisiones();
         setResumen(data.resumen);
         setItems(data.items ?? []);
-        } catch (e: unknown) {
-            setError(e instanceof Error ? e.message : 'Error cargando liquidaciones.');
-        } finally {
+      } catch (e: unknown) {
+        setError(e instanceof Error ? e.message : 'Error cargando liquidaciones.');
+      } finally {
         setLoading(false);
       }
     })();
   }, []);
 
-  const descargarArchivo = async (url: string, filename: string, key: string) => {
+  const descargarBlob = async (
+    obtenerBlob: () => Promise<Blob>,
+    filename: string,
+    key: string,
+  ) => {
     setBusyId(key);
     setError(null);
     try {
-      const res = await fetch(url, { headers: authHeaders() });
-      if (!res.ok) throw new Error('No se pudo descargar el documento.');
-      const blob = await res.blob();
+      const blob = await obtenerBlob();
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objUrl;
@@ -198,8 +165,8 @@ export const SellerCommissionsPage = () => {
                             type="button"
                             disabled={busyId === `pdf-${it.id}`}
                             onClick={() =>
-                              void descargarArchivo(
-                                `${API_URL}/vendedor/comisiones/${it.id}/pdf`,
+                              void descargarBlob(
+                                () => sellerApi.descargarPdfComision(it.id),
                                 `comision-${it.numeroFacturaPlataforma}.pdf`,
                                 `pdf-${it.id}`,
                               )
@@ -215,8 +182,8 @@ export const SellerCommissionsPage = () => {
                               type="button"
                               disabled={busyId === `sri-${it.id}`}
                               onClick={() =>
-                                void descargarArchivo(
-                                  `${API_URL}/vendedor/comisiones/${it.id}/sri-pdf`,
+                                void descargarBlob(
+                                  () => sellerApi.descargarRideComision(it.id),
                                   `RIDE-COM-${it.sriNumeroFactura ?? it.numeroFacturaPlataforma}.pdf`,
                                   `sri-${it.id}`,
                                 )

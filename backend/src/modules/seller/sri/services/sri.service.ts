@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { IsNull, Repository } from 'typeorm';
+import { IsNull, Not, Repository } from 'typeorm';
 import { FacturaSriEntity, EstadoComprobanteSri } from '../entities/factura-sri.entity';
 import { SriKeyGeneratorService } from './sri-key-generator.service';
 import { SriXmlBuilderService } from './sri-xml-builder.service';
@@ -106,7 +106,7 @@ export class SriService {
     // Flujo 1: Modo Simulación (sin archivo .p12)
     if (modoSimulacion) {
       const facturaSimulada = this.facturaRepo.create({
-        vendedorId: null,
+        vendedorId: vendedor.id,
         pedidoId: pedido ?? null,
         secuencial,
         numeroFactura,
@@ -139,7 +139,7 @@ export class SriService {
     const xmlFirmado = this.xmlSigner.firmarXmlXadesBes(resultadoXml.xml);
 
     const factura = this.facturaRepo.create({
-      vendedorId: null,
+      vendedorId: vendedor.id,
       pedidoId: pedido ?? null,
       secuencial,
       numeroFactura,
@@ -395,10 +395,15 @@ export class SriService {
     motivo: string,
     detalles?: DetallePedido[],
   ) {
-    // 1. Buscar la factura original autorizada de este pedido
+    // 1. Buscar la factura original autorizada de este pedido emitida por el comercio.
+    // Filtramos vendedorId: Not(IsNull()) para evitar colisión con facturas de comisión
+    // emitidas por la plataforma (donde vendedorId es null).
+    // Nota: Si existiera alguna factura de venta antigua registrada sin vendedorId,
+    // este filtro evita tomar o anular por error una factura de comisión.
     const original = await this.facturaRepo.findOne({
       where: {
         pedidoId: pedido.id,
+        vendedorId: Not(IsNull()),
         tipoComprobante: '01',
         estadoSri: EstadoComprobanteSri.AUTORIZADA,
       },

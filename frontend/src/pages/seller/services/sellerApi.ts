@@ -64,8 +64,40 @@ export interface PenalizacionesResponse {
 
 export interface EmitirNotaCreditoPayload {
   motivo: string;
-  /** Opcional: si no se envía o es 0, puedes emitirla por el total de la factura según tu DTO. */
-  monto?: number;
+  /** Opcional: indica si se debe reponer el stock de los productos devueltos. */
+  reponerStock?: boolean;
+}
+
+export interface SellerComision {
+  id: string;
+  numeroFacturaPlataforma: string;
+  numeroPedido: string;
+  montoBrutoPedido: number;
+  porcentajeComision: number;
+  montoComision: number;
+  montoNetoComercio: number;
+  estadoLiquidacion: 'PENDIENTE' | 'LIQUIDADO';
+  fechaEmision: string;
+  fechaLiquidacion: string | null;
+  facturaSriId: string | null;
+  sriNumeroFactura: string | null;
+  sriEstado: string | null;
+}
+
+export interface ResumenComisiones {
+  totalBrutoVendido: number;
+  totalComisiones: number;
+  totalNeto: number;
+  totalPendiente: number;
+  totalLiquidado: number;
+  cantidadTotal: number;
+  cantidadPendientes: number;
+  cantidadLiquidadas: number;
+}
+
+export interface SellerComisionesResponse {
+  resumen: ResumenComisiones;
+  items: SellerComision[];
 }
 
 export interface CreateStoryPayload {
@@ -401,9 +433,48 @@ export const sellerApi = {
       method: 'POST',
       body: JSON.stringify({
         motivo: dto.motivo.trim(),
-        ...(dto.monto !== undefined && dto.monto > 0 ? { monto: dto.monto } : {}),
+        ...(dto.reponerStock !== undefined ? { reponerStock: dto.reponerStock } : {}),
       }),
     }),
+
+  // --- LIQUIDACIONES Y COMISIONES ---
+  getComisiones: () => request<SellerComisionesResponse>('/vendedor/comisiones'),
+
+  descargarPdfComision: async (id: string): Promise<Blob> => {
+    const response = await fetch(`${API_BASE_URL}/vendedor/comisiones/${id}/pdf`, {
+      headers: getAuthHeaders(),
+    });
+    if (!response.ok) {
+      let errorBody: unknown = null;
+      try {
+        errorBody = await response.json();
+      } catch {
+        // Sin cuerpo JSON
+      }
+      throw new Error(
+        extractNestErrorMessage(errorBody, `Error ${response.status} al descargar el documento.`),
+      );
+    }
+    return response.blob();
+  },
+
+  descargarRideComision: async (id: string): Promise<Blob> => {
+    const response = await fetch(`${API_BASE_URL}/vendedor/comisiones/${id}/sri-pdf`, {
+      headers: getAuthHeaders(),
+    });
+    if (!response.ok) {
+      let errorBody: unknown = null;
+      try {
+        errorBody = await response.json();
+      } catch {
+        // Sin cuerpo JSON
+      }
+      throw new Error(
+        extractNestErrorMessage(errorBody, `Error ${response.status} al descargar el RIDE (SRI).`),
+      );
+    }
+    return response.blob();
+  },
 
   /** Precio acordado (sin IVA) y mensaje al comprador son opcionales. */
   aceptarSolicitud: (id: string, datos: RespuestaSolicitud) =>
