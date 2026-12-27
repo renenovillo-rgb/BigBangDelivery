@@ -26,12 +26,12 @@ export class FacturaSriEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column({ name: 'vendedor_id', type: 'uuid' })
-  vendedorId: string;
+  @Column({ name: 'vendedor_id', type: 'uuid', nullable: true })
+  vendedorId: string | null;
 
-  @ManyToOne(() => PerfilVendedorEntity, { onDelete: 'RESTRICT' })
-  @JoinColumn({ name: 'vendedor_id' })
-  vendedor: PerfilVendedorEntity;
+  @ManyToOne(() => PerfilVendedorEntity, { nullable: true, onDelete: 'RESTRICT' })
+@JoinColumn({ name: 'vendedor_id' })
+  vendedor: PerfilVendedorEntity | null;
 
   // Opcional por ahora; se enlazará al UUID del pedido cuando se integre el módulo comprador
   @Column({ name: 'pedido_id', type: 'uuid', nullable: true })
@@ -99,15 +99,15 @@ export class FacturaSriEntity {
   @Column({ name: 'xml_autorizado', type: 'text', nullable: true })
   xmlAutorizado: string | null;
 
-  @Column({ name: 'fecha_autorizacion', type: 'timestamp', nullable: true })
+  @Column({ name: 'fecha_autorizacion', type: 'timestamptz', nullable: true })
   fechaAutorizacion: Date | null;
 
   @Column({ name: 'mensajes_error', type: 'text', nullable: true })
   mensajesError: string | null;
 
-  @CreateDateColumn({ name: 'fecha_emision' })
+  @CreateDateColumn({ type: 'timestamptz', name: 'fecha_emision' })
   fechaEmision: Date;
 
-  @UpdateDateColumn({ name: 'fecha_actualizacion' })
+  @UpdateDateColumn({ type: 'timestamptz', name: 'fecha_actualizacion' })
   fechaActualizacion: Date;
 }

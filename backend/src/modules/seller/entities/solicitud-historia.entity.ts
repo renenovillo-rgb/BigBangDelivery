@@ -54,9 +54,9 @@ export class SolicitudHistoriaEntity {
   @Column({ name: 'observaciones_admin', type: 'text', nullable: true })
   observacionesAdmin: string;
 
-  @CreateDateColumn({ name: 'fecha_creacion' })
+  @CreateDateColumn({ type: 'timestamptz', name: 'fecha_creacion' })
   fechaCreacion: Date;
 
-  @UpdateDateColumn({ name: 'fecha_actualizacion' })
+  @UpdateDateColumn({ type: 'timestamptz', name: 'fecha_actualizacion' })
   fechaActualizacion: Date;
 }

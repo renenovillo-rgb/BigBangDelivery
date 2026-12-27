@@ -57,6 +57,8 @@ export interface SellerContextValue {
   setStoreOpen: (open: boolean) => void | Promise<void>;
   updateSettings: (patch: Partial<SellerSettings>) => void;
 
+  refrescarProductos: () => Promise<void>;
+
   /**
    * Acepta el pedido. En modo de ejemplo también simula la factura y descuenta el stock;
    * con la API el stock ya se reservó al crear el pedido y la factura aún no se emite.
@@ -75,6 +77,7 @@ export interface SellerContextValue {
   ) => Promise<boolean>;
 
   refrescarFacturas: () => Promise<void>;
+  refrescarPedidos: () => Promise<void>;
 
   /** Devuelve false si no se pudo guardar (por ejemplo, límite del plan). */
   saveProduct: (form: ProductForm, editingId: string | null, asDraft: boolean) => boolean | Promise<boolean>;

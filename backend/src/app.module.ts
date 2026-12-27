@@ -12,9 +12,11 @@ import { SriModule } from './modules/seller/sri/sri.module';
 import { CatalogoModule } from './modules/catalogo/catalogo.module';
 import { PedidosModule } from './modules/pedidos/pedidos.module';
 import { SolicitudesServicioModule } from './modules/solicitudes-servicio/solicitudes-servicio.module';
+import { ScheduleModule } from '@nestjs/schedule';
 
 @Module({
   imports: [
+    ScheduleModule.forRoot(),
     ConfigModule.forRoot({
       isGlobal: true,
     }),

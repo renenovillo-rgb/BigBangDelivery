@@ -8,6 +8,7 @@ import { SriSoapClientService } from './services/sri-soap-client.service';
 import { SriService } from './services/sri.service';
 import { SriController } from './controller/sri.controller';
 import { PerfilVendedorEntity } from '../entities/perfil-vendedor.entity';
+import { SriRidePdfService } from './services/sri-ride-pdf.service';
 
 @Module({
   imports: [TypeOrmModule.forFeature([FacturaSriEntity, PerfilVendedorEntity])],
@@ -18,6 +19,7 @@ import { PerfilVendedorEntity } from '../entities/perfil-vendedor.entity';
     SriXmlSignerService,
     SriSoapClientService,
     SriService,
+    SriRidePdfService,
   ],
   exports: [SriService],
 })

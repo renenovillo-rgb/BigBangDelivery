@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Not, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, LessThan, Not, Repository } from 'typeorm';
 import {
   Pedido,
   type CanceladoPor,
@@ -24,10 +24,19 @@ import { PlanSuscripcion } from '../../entities/plan-suscripcion.entity';
 import { User } from '../users/entities/user.entity';
 import { EstadoProducto, ProductoEntity, TipoItem } from '../seller/entities/product.entity';
 import { aplicarFiltroCatalogoPublico } from '../catalogo/catalogo-visibilidad';
-import { CrearPedidoDto } from './dto/crear-pedido.dto';
+import { CrearPedidoDto, EmitirNotaCreditoPedidoDto } from './dto/crear-pedido.dto';
 import { AvanzarPedidoDto } from './dto/gestion-pedido.dto';
 import { reponerStock } from './inventario';
 import { SriService } from '../seller/sri/services/sri.service';
+import { MotivoPenalizacion, PenalizacionVendedor } from '../../entities/penalizacion-vendedor.entity';
+import { Cron, CronExpression } from '@nestjs/schedule';
+import { FacturaSriEntity, EstadoComprobanteSri } from '../seller/sri/entities/factura-sri.entity';
+
+/** Minutos que tiene el vendedor para aceptar un pedido PENDIENTE. */
+export const TIEMPO_LIMITE_ACEPTACION_MINUTOS = 30;
+/** Multas internas que se descuentan en la liquidación del vendedor. */
+export const MULTA_CANCELACION_VENDEDOR = 1.0;
+export const MULTA_SIN_RESPUESTA = 1.5;
 
 /** Envío por tienda: gratis desde este subtotal (sin IVA, antes del descuento). */
 export const ENVIO_GRATIS_DESDE = 20;
@@ -61,11 +70,43 @@ type ProductoConTienda = ProductoEntity & { tienda?: Tienda };
 
 @Injectable()
 export class PedidosService {
+  async penalizacionesDeTienda(usuarioId: string) {
+    const tienda = await this.tiendaDelVendedor(usuarioId);
+    const penalizaciones = await this.penalizacionRepo.find({
+      where: { tiendaId: tienda.id },
+      relations: { pedido: true },
+      order: { fechaCreacion: 'DESC' },
+    });
+
+    const totalPendiente = redondear(
+      penalizaciones
+        .filter((m) => m.estado === 'PENDIENTE_DESCUENTO')
+        .reduce((acc, m) => acc + Number(m.monto), 0),
+    );
+
+    return {
+      totalPendiente,
+      penalizaciones: penalizaciones.map((m) => ({
+        id: m.id,
+        pedidoId: m.pedidoId,
+        numeroPedido: m.pedido?.numeroPedido ?? null,
+        motivo: m.motivo,
+        monto: m.monto,
+        estado: m.estado,
+        detalle: m.detalle,
+        fechaCreacion: m.fechaCreacion,
+      })),
+    };
+  }
   constructor(
     private readonly dataSource: DataSource,
+    @InjectRepository(PenalizacionVendedor)
+    private readonly penalizacionRepo: Repository<PenalizacionVendedor>,
     @InjectRepository(Pedido) private readonly pedidoRepo: Repository<Pedido>,
     @InjectRepository(Tienda) private readonly tiendaRepo: Repository<Tienda>,
     private readonly sriService: SriService,
+
+    
   ) {}
 
   // ───────────────────────── Comprador ─────────────────────────
@@ -118,6 +159,12 @@ export class PedidosService {
    * descuenta el stock (bloqueando las filas) y se guarda una copia de precio e IVA por línea.
    */
   async crearPedidos(compradorId: string, dto: CrearPedidoDto) {
+    
+    const ahora = new Date();
+      const ahoraIso = ahora.toISOString();
+      const fechaLimiteAceptacion = new Date(
+        ahora.getTime() + TIEMPO_LIMITE_ACEPTACION_MINUTOS * 60 * 1000,
+      );
     // Se suman las líneas repetidas del mismo producto.
     const cantidades = new Map<string, number>();
     for (const item of dto.items) {
@@ -194,7 +241,6 @@ export class PedidosService {
         porTienda.set(p.tienda!.id, lista);
       }
 
-      const ahoraIso = new Date().toISOString();
       const notaInicial = dto.notas?.trim() || undefined;
       const creados: Pedido[] = [];
 
@@ -249,6 +295,7 @@ export class PedidosService {
             medioPago: dto.medioPago,
             estadoPedido: 'PENDIENTE',
             estadoPago: 'pendiente',
+            fechaLimiteAceptacion,
             notas: notaInicial ?? null,
             historialEstados: historialInicial,
           }),
@@ -270,7 +317,8 @@ export class PedidosService {
       order: { fechaCreacion: 'DESC' },
       take: 100,
     });
-    return pedidos.map((p) => this.aVista(p));
+    const facturasMap = await this.mapaFacturasPorPedido(pedidos.map((p) => p.id));
+    return pedidos.map((p) => this.aVista(p, facturasMap.get(p.id) ?? null));
   }
 
   async miPedido(compradorId: string, id: string) {
@@ -279,7 +327,8 @@ export class PedidosService {
       relations: { items: true, tienda: true },
     });
     if (!pedido) throw new NotFoundException('Pedido no encontrado.');
-    return this.aVista(pedido);
+    const facturasMap = await this.mapaFacturasPorPedido([pedido.id]);
+    return this.aVista(pedido, facturasMap.get(pedido.id) ?? null);
   }
 
   /** El comprador solo puede cancelar mientras el vendedor no haya confirmado el pedido. */
@@ -304,7 +353,8 @@ export class PedidosService {
       order: { fechaCreacion: 'DESC' },
       take: 200,
     });
-    return pedidos.map((p) => this.aVista(p));
+    const facturasMap = await this.mapaFacturasPorPedido(pedidos.map((p) => p.id));
+    return pedidos.map((p) => this.aVista(p, facturasMap.get(p.id) ?? null));
   }
 
   /** Avanza el pedido exactamente un paso; exige evidencia al entregar y genera la liquidación de comisión. */
@@ -371,7 +421,7 @@ export class PedidosService {
         facturaSri = resp.factura;
       } catch (error){
         console.error(
-          `Error al emitri factura SRI para el pedido ${pedido.numeroPedido}:`,
+          `Error al emitir factura SRI para el pedido ${pedido.numeroPedido}:`,
           error,
         );
         // Si el SRI falla temporalmente, el pedido igual queda confirmado
@@ -379,8 +429,9 @@ export class PedidosService {
       }
     }
 
+    const facturasMap = await this.mapaFacturasPorPedido([pedido.id]);
     return {
-      ...this.aVista(pedido),
+      ...this.aVista(pedido, facturasMap.get(pedido.id) ?? null),
       emisorFacturaCliente,
       ...(facturaSri ? { facturaSri } : {}),
     };
@@ -398,6 +449,101 @@ export class PedidosService {
     );
   }
 
+  /**
+   * Emite una Nota de Crédito SRI para un pedido ya COMPLETADO (ej. devolución o producto dañado).
+   * No genera multa al vendedor y solo repone stock si se indica explícitamente.
+   */
+  async emitirNotaCreditoPorDevolucion(
+    usuarioId: string,
+    id: string,
+    dto: EmitirNotaCreditoPedidoDto,
+  ) {
+    const tienda = await this.tiendaDelVendedor(usuarioId);
+    const motivoLimpio = dto.motivo.trim();
+
+    const { pedido, detalles } = await this.dataSource.transaction(async (manager) => {
+      const pedido = await manager.findOne(Pedido, {
+        where: { id, tiendaId: tienda.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!pedido) throw new NotFoundException('Pedido no encontrado.');
+      if (pedido.estadoPedido !== 'COMPLETADO') {
+        throw new ConflictException(
+          'Solo se puede emitir Nota de Crédito por devolución en pedidos entregados (COMPLETADO).',
+        );
+      }
+
+      const detalles = await manager.find(DetallePedido, { where: { pedidoId: id } });
+      if (dto.reponerStock) {
+        await reponerStock(manager, detalles);
+      }
+
+      pedido.items = detalles;
+      pedido.tienda = tienda;
+      return { pedido, detalles };
+    });
+
+    // Se emite fuera de la transacción para no bloquear la fila del pedido durante el SOAP del SRI
+    const respNc = await this.sriService.emitirNotaCreditoDesdePedido(
+      pedido,
+      motivoLimpio,
+      detalles,
+    );
+
+    if (!respNc) {
+      throw new ConflictException(
+        'Este pedido no tiene una factura SRI autorizada para emitir Nota de Crédito.',
+      );
+    }
+
+    // Si la NC quedó autorizada, actualizamos estadoPago e historial del pedido
+    if (respNc.factura.estadoSri === 'AUTORIZADA') {
+      const historialActual = this.historialBase(pedido);
+      historialActual.push({
+        estado: pedido.estadoPedido,
+        fecha: new Date().toISOString(),
+        actor: 'vendedor',
+        nota: `Nota de Crédito ${respNc.factura.numeroFactura} emitida. Motivo: ${motivoLimpio}`,
+      });
+
+      pedido.estadoPago = 'reembolsado';
+      pedido.historialEstados = historialActual;
+      await this.pedidoRepo.save(pedido);
+    }
+
+    return {
+      ...this.aVista(pedido),
+      notaCreditoSri: respNc.factura,
+    };
+  }
+
+   /** Revisa cada minuto los pedidos PENDIENTE cuya fechaLimiteAceptacion ya venció. */
+  @Cron(CronExpression.EVERY_MINUTE)
+  async expirarPedidosSinRespuesta() {
+    const vencidos = await this.pedidoRepo.find({
+      where: {
+        estadoPedido: 'PENDIENTE',
+        fechaLimiteAceptacion: LessThan(new Date()),
+      },
+      select: { id: true, tiendaId: true, numeroPedido: true },
+    });
+
+    for (const p of vencidos) {
+      try {
+        await this.cancelar(
+          p.id,
+          { tiendaId: p.tiendaId },
+          'sistema',
+          `Expirado automáticamente por superar los ${TIEMPO_LIMITE_ACEPTACION_MINUTOS} min sin respuesta del vendedor.`,
+          ['PENDIENTE'],
+          'El pedido ya fue atendido.',
+        );
+      } catch (error) {
+        console.error(`No se pudo expirar el pedido ${p.numeroPedido}:`, error);
+      }
+    }
+  }
+
   // ───────────────────────── Internos ─────────────────────────
 
   private historialBase(pedido: Pedido): EventoHistorialPedido[] {
@@ -412,6 +558,31 @@ export class PedidosService {
         ...(pedido.notas ? { nota: pedido.notas } : {}),
       },
     ];
+  }
+
+  private async mapaFacturasPorPedido(pedidoIds: string[]) {
+    const mapa = new Map<string, string>();
+    if (pedidoIds.length === 0) return mapa;
+
+    const facturas = await this.dataSource.getRepository(FacturaSriEntity).find({
+      where: {
+        pedidoId: In(pedidoIds),
+        tipoComprobante: '01',
+        estadoSri: EstadoComprobanteSri.AUTORIZADA,
+      },
+      select: {
+        pedidoId: true,
+        numeroFactura: true,
+      },
+      order: { fechaEmision: 'DESC' },
+    });
+
+    for (const f of facturas) {
+      if (f.pedidoId && !mapa.has(f.pedidoId)) {
+        mapa.set(f.pedidoId, f.numeroFactura);
+      }
+    }
+    return mapa;
   }
 
   /**
@@ -504,6 +675,32 @@ export class PedidosService {
 
         const detalles = await manager.find(DetallePedido, { where: { pedidoId: id } });
         await reponerStock(manager, detalles);
+
+        if (por === 'vendedor' || por === 'sistema') {
+          const motivoPenalizacion: MotivoPenalizacion =
+            por === 'sistema' ? 'SIN_RESPUESTA' : 'CANCELACION_VENDEDOR';
+          const monto =
+            motivoPenalizacion === 'SIN_RESPUESTA'
+              ? MULTA_SIN_RESPUESTA
+              : MULTA_CANCELACION_VENDEDOR;
+
+          const yaPenalizado = await manager.findOne(PenalizacionVendedor, {
+            where: { pedidoId: pedido.id },
+          });
+          if (!yaPenalizado) {
+            await manager.save(
+              manager.create(PenalizacionVendedor, {
+                tiendaId: pedido.tiendaId,
+                pedidoId: pedido.id,
+                motivo: motivoPenalizacion,
+                monto,
+                estado: 'PENDIENTE_DESCUENTO',
+                detalle: motivoLimpio,
+              }),
+            );
+          }
+        }
+
         pedido.items = detalles;
         // No se carga con la consulta bloqueada: FOR UPDATE no admite el lado opcional de un JOIN.
         pedido.tienda = (await manager.findOne(Tienda, { where: { id: pedido.tiendaId } }))!;
@@ -596,10 +793,12 @@ export class PedidosService {
   }
 
   /** Forma pública del pedido para el comprador y el vendedor. */
-  private aVista(p: Pedido) {
+  private aVista(p: Pedido, numeroFactura: string | null = null) {
     return {
       id: p.id,
       numeroPedido: p.numeroPedido,
+      numeroFactura,
+      fechaLimiteAceptacion: p.fechaLimiteAceptacion,
       tiendaId: p.tiendaId,
       tienda: p.tienda
         ? {

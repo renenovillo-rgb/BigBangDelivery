@@ -1,5 +1,5 @@
 import { IsEnum, IsNotEmpty, IsOptional, IsString } from 'class-validator';
-import type { EstadoHistoria } from '../../../entities/historia-producto.entity';
+import { EstadoHistoria } from '../../seller/entities/solicitud-historia.entity';
 
 export class ModerarHistoriaDto {
   @IsNotEmpty()

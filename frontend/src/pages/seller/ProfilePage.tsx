@@ -51,6 +51,8 @@ export const SellerProfilePage = () => {
   const [justificacion, setJustificacion] = useState('');
   const [error, setError] = useState('');
 
+  const [openRejectId, setOpenRejectId] = useState<string | null>(null);
+
   // Perfil público (lo que ve el comprador en "Conoce quiénes somos")
   const [pubOpen, setPubOpen] = useState(false);
   const [pub, setPub] = useState({ tagline: '', location: '', about: '', activities: '', justificacion: '' });
@@ -213,32 +215,60 @@ export const SellerProfilePage = () => {
           )}
 
           <Card className="p-5 sm:p-6">
-            <SectionTitle>Mis solicitudes de cambio</SectionTitle>
-            {changeRequests.length ? (
-              <ul className="divide-y divide-[#2F3A2F]/10">
-                {changeRequests.map((r) => {
-                  const st = REQUEST_STATUS[r.estado];
-                  return (
-                    <li key={r.id} className="py-3.5">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-[#2F3A2F]">{FIELD_LABEL[r.campoAModificar]}</p>
-                          <p className="mt-0.5 text-xs text-[#2F3A2F]/60">
-                            <span className="line-through">{r.valorActual}</span> → <b className="text-[#2F3A2F]">{r.nuevoValor}</b>
-                          </p>
-                          <p className="mt-0.5 text-xs text-[#2F3A2F]/45">{prettyStamp(r.fechaCreacion)} · {r.justificacion}</p>
-                        </div>
-                        <Pill tone={st.tone}>{st.label}</Pill>
-                      </div>
-                      {r.respuestaAdmin && <p className="mt-2 rounded-2xl bg-[#F7F3E8] p-3 text-xs text-[#2F3A2F]/70"><b>Administrador:</b> {r.respuestaAdmin}</p>}
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className="text-sm text-[#2F3A2F]/55">Aún no has enviado solicitudes.</p>
+  <SectionTitle>Mis solicitudes de cambio</SectionTitle>
+  {changeRequests.length ? (
+    <ul className="divide-y divide-[#2F3A2F]/10">
+      {changeRequests.map((r) => {
+        const st = REQUEST_STATUS[r.estado];
+        const esRechazada = r.estado === 'RECHAZADA';
+        const abierta = openRejectId === r.id;
+
+        return (
+          <li key={r.id} className="py-3.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#2F3A2F]">
+                  {FIELD_LABEL[r.campoAModificar]}
+                </p>
+                <p className="mt-0.5 text-xs text-[#2F3A2F]/60">
+                  <span className="line-through">{r.valorActual}</span> →{' '}
+                  <b className="text-[#2F3A2F]">{r.nuevoValor}</b>
+                </p>
+                <p className="mt-0.5 text-xs text-[#2F3A2F]/45">
+                  {prettyStamp(r.fechaCreacion)} · {r.justificacion}
+                </p>
+              </div>
+
+              <div className="flex shrink-0 flex-col items-end gap-1.5">
+                <Pill tone={st.tone}>{st.label}</Pill>
+                {esRechazada && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenRejectId(abierta ? null : r.id)}
+                    className="rounded-lg border border-[#7A3322]/25 px-2.5 py-1 text-[11px] font-semibold text-[#7A3322] transition hover:bg-[#7A3322]/10"
+                  >
+                    {abierta ? 'Ocultar detalles' : 'Ver detalles'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {esRechazada && abierta && (
+              <div className="mt-2.5 rounded-2xl border border-[#7A3322]/20 bg-[#FBEAE5]/60 p-3 text-xs text-[#7A3322]">
+                <p className="font-bold">Motivo del rechazo (Administrador)</p>
+                <p className="mt-0.5 text-[#2F3A2F]/80">
+                  {r.respuestaAdmin?.trim() || 'El administrador no dejó un comentario adicional.'}
+                </p>
+              </div>
             )}
-          </Card>
+          </li>
+        );
+      })}
+    </ul>
+  ) : (
+    <p className="text-sm text-[#2F3A2F]/55">Aún no has enviado solicitudes.</p>
+  )}
+</Card>
         </div>
 
         <div className="space-y-6">
