@@ -1,3 +1,4 @@
+import type { EstadoPagoDetalle, PagoApi } from '../components/pagos';
 import type {
   Categoria,
   EmisorFacturaCliente,
@@ -15,6 +16,15 @@ import type {
 } from '../types';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api';
+
+/** Pago con el número de pedido, para la conciliación. */
+export interface AdminPago extends PagoApi {
+  numeroPedido: string | null;
+  estadoPedido: string | null;
+  tiendaId: string;
+  checkoutId: string;
+  intento: number;
+}
 
 export interface DashboardStats {
   totalUsuarios: number;
@@ -346,6 +356,16 @@ export const adminService = {
   liquidarComision: (id: string): Promise<AdminLiquidacionComision> =>
     requestJson<AdminLiquidacionComision>(`/admin/commissions/${id}/liquidate`, {
       method: 'PATCH',
+    }),
+
+  // Pagos y conciliación (pasarela, diagrama 4.2)
+  getPagos: (estado?: EstadoPagoDetalle): Promise<AdminPago[]> =>
+    requestJson<AdminPago[]>(`/admin/pagos${estado ? `?estado=${estado}` : ''}`),
+
+  conciliarPago: (id: string, nota: string): Promise<PagoApi> =>
+    requestJson<PagoApi>(`/admin/pagos/${id}/conciliar`, {
+      method: 'PATCH',
+      body: JSON.stringify({ nota }),
     }),
 
   // Solicitudes de cambio fiscal y perfil

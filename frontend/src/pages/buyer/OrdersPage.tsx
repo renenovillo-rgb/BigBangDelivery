@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   Banknote,
+  CreditCard,
   Camera,
   Check,
   Clock,
@@ -21,6 +22,8 @@ import { pedidosApi } from './services/pedidosApi';
 import type { PedidoApi } from './services/pedidosApi';
 import { ESTADO_A_STATUS, STATUS_STYLES, money } from './buyerFormat';
 import { BuyerContainer } from './buyerUi';
+import { PAGO_ESTADO } from '../../components/pagos';
+import { TONES } from '../../components/utils';
 import { MisSolicitudesServicio } from './MisSolicitudesServicio';
 
 type OrderFilter = 'todos' | 'activos' | 'entregados' | 'cancelados';
@@ -483,13 +486,25 @@ export const OrdersPage = () => {
                         <span className="inline-flex items-center gap-1">
                           {pedido.medioPago === 'transferencia' ? (
                             <Landmark className="h-3.5 w-3.5 text-[#4F6F52]" />
+                          ) : pedido.medioPago === 'tarjeta' ? (
+                            <CreditCard className="h-3.5 w-3.5 text-[#4F6F52]" />
                           ) : (
                             <Banknote className="h-3.5 w-3.5 text-[#4F6F52]" />
                           )}
                           {pedido.medioPago === 'transferencia'
                             ? 'Transferencia directa'
-                            : 'Efectivo contra entrega'}
+                            : pedido.medioPago === 'tarjeta'
+                              ? 'Tarjeta (modo prueba)'
+                              : 'Efectivo contra entrega'}
                         </span>
+                        {pedido.pago && (
+                          <span
+                            title={PAGO_ESTADO[pedido.pago.estado].ayuda}
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${TONES[PAGO_ESTADO[pedido.pago.estado].tone]}`}
+                          >
+                            {PAGO_ESTADO[pedido.pago.estado].label}
+                          </span>
+                        )}
                         <span>Entrega: {pedido.direccionEntrega}</span>
                       </div>
 

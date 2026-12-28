@@ -41,6 +41,10 @@ import {
   prettyStamp,
 } from '../../components/utils';
 import { sellerApi, type PenalizacionVendedor } from './services/sellerApi';
+import { PAGO_ESTADO } from '../../components/pagos';
+
+/** Efectivo y transferencia se cobran al entregar: el vendedor registra el monto (diagrama 3.2). */
+const esContraEntrega = (o: Pedido) => o.pago?.metodo === 'efectivo' || o.pago?.metodo === 'transferencia';
 
 type Filter = 'TODOS' | 'NUEVOS' | 'EN_CURSO' | 'LISTOS' | 'ENTREGADOS' | 'CANCELADOS';
 
@@ -276,6 +280,7 @@ export const SellerOrdersPage = () => {
   const [compressingPhoto, setCompressingPhoto] = useState(false);
   const [advanceError, setAdvanceError] = useState<string | null>(null);
   const [submittingAdvance, setSubmittingAdvance] = useState(false);
+  const [montoCobrado, setMontoCobrado] = useState('');
 
   const [cancelId, setCancelId] = useState<string | null>(null);
   const [reason, setReason] = useState('');
@@ -386,6 +391,7 @@ export const SellerOrdersPage = () => {
     setDetailId(null);
     setAdvancingId(id);
     setAdvanceNote('');
+    setMontoCobrado(String(orders.find((o) => o.id === id)?.total ?? ''));
     setEvidenceDataUrl('');
     setEvidenceSizeKb(null);
     setAdvanceError(null);
@@ -455,12 +461,20 @@ export const SellerOrdersPage = () => {
       return;
     }
 
+    const registraCobro = requiresEvidence && esContraEntrega(advancing);
+    const cobrado = Number(montoCobrado.replace(',', '.'));
+    if (registraCobro && (!montoCobrado.trim() || !Number.isFinite(cobrado) || cobrado < 0)) {
+      setAdvanceError('Indica el monto que cobraste al entregar.');
+      return;
+    }
+
     setAdvanceError(null);
     setSubmittingAdvance(true);
     try {
       const ok = await advanceOrder(advancing.id, {
         ...(advanceNote.trim() ? { nota: advanceNote.trim() } : {}),
         ...(requiresEvidence ? { evidenciaUrl: evidenceDataUrl } : {}),
+        ...(registraCobro ? { montoCobrado: Math.round(cobrado * 100) / 100 } : {}),
       });
       if (ok !== false) {
         setAdvancingId(null);
@@ -544,7 +558,16 @@ export const SellerOrdersPage = () => {
                       <span className="text-xs text-[#2F3A2F]/50">
                         {prettyStamp(o.fechaCreacion)}
                       </span>
-                      {o.estadoPago === 'reembolsado' ? (
+                      {o.pago ? (
+                        <Pill
+                          tone={PAGO_ESTADO[o.pago.estado].tone}
+                          className="!py-0.5 !text-[11px]"
+                        >
+                          {o.pago.estado === 'POR_COBRAR'
+                            ? `Cobrar ${PAYMENT_LABEL[o.medioPago]?.toLowerCase() ?? ''}`
+                            : PAGO_ESTADO[o.pago.estado].label}
+                        </Pill>
+                      ) : o.estadoPago === 'reembolsado' ? (
                         <Pill tone="red" className="!py-0.5 !text-[11px]">
                           Reembolsado
                         </Pill>
@@ -910,6 +933,34 @@ export const SellerOrdersPage = () => {
                 </span>
               </div>
             </div>
+
+            {requiresPhoto && advancing.pago?.metodo === 'tarjeta' && (
+              <p className="rounded-2xl bg-[#DCE8F2]/70 p-3 text-xs text-[#3A6490]">
+                El cliente pagó con tarjeta: al confirmar la entrega se cobra el monto retenido de{' '}
+                <b>{money(advancing.pago.monto)}</b>. No tienes que cobrar nada.
+              </p>
+            )}
+
+            {requiresPhoto && esContraEntrega(advancing) && (
+              <Field
+                label="Monto cobrado al cliente ($)"
+                hint={
+                  advancing.pago?.pagaCon
+                    ? `Paga con ${money(advancing.pago.pagaCon)}: lleva ${money(advancing.pago.cambio ?? 0)} de cambio. Si cobras otro monto, administración revisará la diferencia.`
+                    : 'Si cobras un monto distinto al total, administración revisará la diferencia.'
+                }
+              >
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step="0.01"
+                  value={montoCobrado}
+                  onChange={(e) => setMontoCobrado(e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+            )}
 
             {requiresPhoto && (
               <div className="space-y-2.5">

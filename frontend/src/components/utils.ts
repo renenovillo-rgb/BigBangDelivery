@@ -91,6 +91,7 @@ export const PAYMENT_LABEL: Record<string, string> = {
   // Medios que guarda el backend en pedidos.medio_pago
   efectivo: 'Efectivo contra entrega',
   transferencia: 'Transferencia',
+  tarjeta: 'Tarjeta (modo prueba)',
 };
 
 export const PRODUCT_STATUS: Record<EstadoProducto, { label: string; tone: Tone }> = {

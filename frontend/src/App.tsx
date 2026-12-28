@@ -38,6 +38,7 @@ import UsersPage from './pages/admin/UsersPage';
 import OrdersPage from './pages/admin/OrdersPage';
 import SubscriptionsPage from './pages/admin/SubscriptionsPage';
 import CommissionsPage from './pages/admin/CommissionsPage';
+import PaymentsPage from './pages/admin/PaymentsPage';
 import { RequireSellerRoute } from './pages/seller/components/RequireSellerRoute';
 import { SellerCommissionsPage } from './pages/seller/SellerCommissionsPage';
 
@@ -87,6 +88,7 @@ function App() {
                   <Route path="orders" element={<OrdersPage />} />
                   <Route path="subscriptions" element={<SubscriptionsPage />} />
                   <Route path="commissions" element={<CommissionsPage />} />
+                  <Route path="payments" element={<PaymentsPage />} />
                   <Route index element={<Navigate to="/admin/dashboard" replace />} />
                 </Route>
 

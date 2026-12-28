@@ -13,6 +13,7 @@ import {
   Store,
   Users,
   Wallet,
+  Scale,
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -41,6 +42,7 @@ const SECTION_TITLES: Record<string, string> = {
   categories: 'Categorías',
   subscriptions: 'Suscripciones',
   commissions: 'Comisiones y Facturas',
+  payments: 'Pagos y conciliación',
   stories: 'Historias',
 };
 
@@ -139,6 +141,7 @@ export const AdminLayout = () => {
           { to: '/admin/categories', label: 'Categorías', icon: Layers },
           { to: '/admin/subscriptions', label: 'Suscripciones', icon: CreditCard },
           { to: '/admin/commissions', label: 'Comisiones y Facturas', icon: Wallet },
+          { to: '/admin/payments', label: 'Pagos y conciliación', icon: Scale },
         ],
       },
     ],

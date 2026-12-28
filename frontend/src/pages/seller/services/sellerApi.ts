@@ -245,6 +245,8 @@ export interface MiTienda {
 export interface AvanzarPedidoOpciones {
   nota?: string;
   evidenciaUrl?: string;
+  /** Efectivo o transferencia: monto cobrado al entregar. */
+  montoCobrado?: number;
 }
 
 export interface ConfigurarTiendaPayload {
@@ -417,6 +419,7 @@ export const sellerApi = {
         estado,
         ...(opciones?.nota?.trim() ? { nota: opciones.nota.trim() } : {}),
         ...(opciones?.evidenciaUrl?.trim() ? { evidenciaUrl: opciones.evidenciaUrl.trim() } : {}),
+        ...(opciones?.montoCobrado !== undefined ? { montoCobrado: opciones.montoCobrado } : {}),
       }),
     }),
 

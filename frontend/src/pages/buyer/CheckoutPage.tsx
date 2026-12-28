@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Banknote,
   CheckCircle2,
+  CreditCard,
   FileText,
   Landmark,
   Loader2,
@@ -30,7 +31,13 @@ import {
 import type { CartItem, CartTotals, CheckoutBillingForm } from '../../context/cartStorage';
 import type { UsuarioSesion } from '../../services/auth.service';
 import { isValidEcuadorCedula, isValidEcuadorRuc } from '../utils/ecuadorIdValidator';
-import { pedidosApi } from './services/pedidosApi';
+import { ApiError, pedidosApi } from './services/pedidosApi';
+import {
+  ESCENARIOS_PRUEBA,
+  MONTO_MAXIMO_EFECTIVO,
+  PAGO_ESTADO,
+  type EscenarioPrueba,
+} from '../../components/pagos';
 import type { MedioPagoApi, PedidoApi } from './services/pedidosApi';
 import { BUYER_INPUT_CLS, money } from './buyerFormat';
 import { BuyerContainer, BuyerField, PrimaryButton, SummaryRow } from './buyerUi';
@@ -38,6 +45,12 @@ import { BuyerContainer, BuyerField, PrimaryButton, SummaryRow } from './buyerUi
 const CHECKOUT_MIN_LOADING_MS = 1600;
 
 const PAY_METHODS: { id: MedioPagoApi; label: string; sub: string; icon: LucideIcon }[] = [
+  {
+    id: 'tarjeta',
+    label: 'Tarjeta (modo prueba)',
+    sub: 'Se retiene el monto y se cobra al entregar',
+    icon: CreditCard,
+  },
   {
     id: 'efectivo',
     label: 'Efectivo contra entrega',
@@ -107,6 +120,13 @@ export const CheckoutPage = () => {
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<ConfirmedReceiptState | null>(null);
 
+  // Pasarela (diagrama 4.1): el mismo checkoutId en cada reintento evita pedidos y cobros duplicados.
+  const [checkoutId, setCheckoutId] = useState(() => crypto.randomUUID());
+  const [escenario, setEscenario] = useState<EscenarioPrueba>('aprobada');
+  const [pagaCon, setPagaCon] = useState('');
+  const [verificando, setVerificando] = useState(false);
+  const [intentosAgotados, setIntentosAgotados] = useState(false);
+
   // Si no hay sesión y hay productos en el carrito, guardamos en sessionStorage y redirigimos a /login
   useEffect(() => {
     if (receipt) return;
@@ -173,6 +193,24 @@ export const CheckoutPage = () => {
     return null;
   };
 
+  const pagaConNumero = pagaCon.trim() ? Number(pagaCon.replace(',', '.')) : undefined;
+  const unaTienda = totals.storeCount <= 1;
+
+  /** BR-10: reglas del efectivo; el backend las vuelve a validar. */
+  const validatePayment = (): string | null => {
+    if (medioPago !== 'efectivo') return null;
+    if (unaTienda && totals.total > MONTO_MAXIMO_EFECTIVO) {
+      return `El efectivo está disponible para pedidos de hasta ${money(MONTO_MAXIMO_EFECTIVO)}. Elige tarjeta o transferencia.`;
+    }
+    if (pagaConNumero !== undefined) {
+      if (!Number.isFinite(pagaConNumero) || pagaConNumero <= 0) return 'Ingresa un monto válido en "¿Con cuánto pagas?".';
+      if (pagaConNumero < totals.total) {
+        return `El monto con el que pagas debe ser al menos ${money(totals.total)}.`;
+      }
+    }
+    return null;
+  };
+
   const handleOpenConfirmation = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -183,7 +221,7 @@ export const CheckoutPage = () => {
       return;
     }
 
-    const validationError = validateBilling();
+    const validationError = validateBilling() ?? validatePayment();
     if (validationError) {
       setError(validationError);
       return;
@@ -238,6 +276,7 @@ export const CheckoutPage = () => {
     }
 
     setSubmitting(true);
+    setIntentosAgotados(false);
     try {
       const [{ pedidos }] = await Promise.all([
         pedidosApi.crear(token, {
@@ -249,16 +288,30 @@ export const CheckoutPage = () => {
             direccion: cleanBilling.direccion,
           },
           medioPago,
+          checkoutId,
+          ...(medioPago === 'tarjeta' ? { escenarioPrueba: escenario } : {}),
+          ...(medioPago === 'efectivo' && unaTienda && pagaConNumero !== undefined
+            ? { pagaCon: pagaConNumero }
+            : {}),
           ...(couponApplied ? { cupon: WELCOME_COUPON_CODE } : {}),
           ...(combinedNotes ? { notas: combinedNotes } : {}),
         }),
         delay(CHECKOUT_MIN_LOADING_MS),
       ]);
       setConfirmModalOpen(false);
+      setVerificando(false);
       setReceipt({ pedidos, billing: cleanBilling, medioPago });
       clearCart();
     } catch (err) {
       setConfirmModalOpen(false);
+      const codigo = err instanceof ApiError ? err.codigo : undefined;
+      // Sin respuesta del banco: no se reintenta a ciegas, se vuelve a consultar el mismo checkout.
+      setVerificando(codigo === 'PAGO_EN_VERIFICACION' || codigo === 'PAGO_EN_PROCESO');
+      if (codigo === 'INTENTOS_AGOTADOS') {
+        // Se cancela este checkout; el carrito se conserva y el próximo empieza de cero.
+        setIntentosAgotados(true);
+        setCheckoutId(crypto.randomUUID());
+      }
       setError(
         err instanceof Error ? err.message : 'No se pudo confirmar tu pedido. Inténtalo de nuevo.',
       );
@@ -315,6 +368,23 @@ export const CheckoutPage = () => {
                         #{pedido.numeroPedido}
                       </span>
                     </div>
+
+                    {pedido.pago && (
+                      <p className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl bg-[#F7F3E8] px-3 py-2 text-xs text-[#2F3A2F]/75">
+                        <span className="font-bold text-[#2F3A2F]">
+                          {PAGO_ESTADO[pedido.pago.estado].label}
+                        </span>
+                        · {PAGO_ESTADO[pedido.pago.estado].ayuda}
+                        {pedido.pago.cambio !== null && pedido.pago.cambio > 0 && (
+                          <> · Cambio: <b>{money(pedido.pago.cambio)}</b></>
+                        )}
+                        {pedido.pago.referenciaProveedor && (
+                          <span className="font-mono text-[11px] text-[#2F3A2F]/50">
+                            Ref. {pedido.pago.referenciaProveedor}
+                          </span>
+                        )}
+                      </p>
+                    )}
 
                     <div className="space-y-1.5 py-3 text-sm">
                       {pedido.items.map((linea) => (
@@ -620,7 +690,7 @@ export const CheckoutPage = () => {
             </div>
           </section>
 
-          {/* Método de pago: solo efectivo o transferencia */}
+          {/* Método de pago: tarjeta (pasarela simulada), efectivo o transferencia */}
           <section className="rounded-3xl bg-[#FFFFFF] p-5 shadow-sm ring-1 ring-black/5 sm:p-6">
             <h2 className="text-base font-extrabold text-[#2F3A2F]">Método de pago</h2>
             <p className="mt-1 text-xs text-[#2F3A2F]/55">
@@ -635,7 +705,10 @@ export const CheckoutPage = () => {
                   <button
                     type="button"
                     key={m.id}
-                    onClick={() => setMedioPago(m.id)}
+                    onClick={() => {
+                      setMedioPago(m.id);
+                      setError(null);
+                    }}
                     aria-pressed={active}
                     className={`flex items-center gap-3.5 rounded-2xl bg-[#F7F3E8]/50 p-4 text-left transition ${
                       active
@@ -666,7 +739,50 @@ export const CheckoutPage = () => {
               })}
             </div>
 
-            {medioPago === 'transferencia' ? (
+            {medioPago === 'tarjeta' ? (
+              <div className="mt-4 space-y-3 rounded-2xl bg-[#F7F3E8] p-4 text-sm text-[#2F3A2F]/80">
+                <div className="flex gap-3">
+                  <CreditCard className="h-5 w-5 shrink-0 text-[#4F6F52]" />
+                  <p>
+                    Al confirmar se <b>retiene {money(totals.total)}</b> en tu tarjeta, pero no se
+                    cobra. Se cobra cuando recibes tu pedido; si la tienda lo rechaza o se cancela,
+                    la retención se libera.
+                  </p>
+                </div>
+                <fieldset className="rounded-2xl bg-[#FFFFFF] p-3 ring-1 ring-black/5">
+                  <legend className="px-1 text-xs font-bold uppercase tracking-wide text-[#6B7A6B]">
+                    Tarjeta de prueba · resultado del banco
+                  </legend>
+                  <p className="mb-2 text-xs text-[#2F3A2F]/55">
+                    Pasarela simulada: no ingreses datos de una tarjeta real.
+                  </p>
+                  <div className="space-y-1.5">
+                    {ESCENARIOS_PRUEBA.map((e) => (
+                      <label
+                        key={e.id}
+                        className={`flex cursor-pointer items-start gap-2.5 rounded-xl px-2.5 py-2 transition ${escenario === e.id ? 'bg-[#DCE8D2]/70' : 'hover:bg-[#F7F3E8]'}`}
+                      >
+                        <input
+                          type="radio"
+                          name="escenario-prueba"
+                          value={e.id}
+                          checked={escenario === e.id}
+                          onChange={() => {
+                            setEscenario(e.id);
+                            setError(null);
+                          }}
+                          className="mt-0.5 accent-[#4F6F52]"
+                        />
+                        <span>
+                          <span className="block text-sm font-semibold text-[#2F3A2F]">{e.label}</span>
+                          <span className="block text-xs text-[#2F3A2F]/55">{e.descripcion}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              </div>
+            ) : medioPago === 'transferencia' ? (
               <div className="mt-4 flex gap-3 rounded-2xl bg-[#F7F3E8] p-4 text-sm text-[#2F3A2F]/80">
                 <Landmark className="h-5 w-5 shrink-0 text-[#4F6F52]" />
                 <p>
@@ -677,10 +793,42 @@ export const CheckoutPage = () => {
             ) : (
               <div className="mt-4 flex gap-3 rounded-2xl bg-[#F7F3E8] p-4 text-sm text-[#2F3A2F]/80">
                 <Banknote className="h-5 w-5 shrink-0 text-[#4F6F52]" />
-                <p>
-                  Pagarás <b>{money(totals.total)}</b> en efectivo al recibir tu pedido. Te
-                  recomendamos tener el valor exacto.
-                </p>
+                <div className="min-w-0 flex-1 space-y-2">
+                  <p>
+                    Pagarás <b>{money(totals.total)}</b> en efectivo al recibir tu pedido. Disponible
+                    para pedidos de hasta {money(MONTO_MAXIMO_EFECTIVO)}.
+                  </p>
+                  {unaTienda ? (
+                    <label className="block">
+                      <span className="text-xs font-semibold text-[#2F3A2F]/70">
+                        ¿Con cuánto pagas? (opcional, para llevarte el cambio)
+                      </span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step="0.01"
+                        value={pagaCon}
+                        onChange={(e) => {
+                          setPagaCon(e.target.value);
+                          setError(null);
+                        }}
+                        placeholder={`Ej: ${Math.ceil(totals.total / 5) * 5}`}
+                        className={`${BUYER_INPUT_CLS} mt-1 bg-[#FFFFFF]`}
+                      />
+                      {pagaConNumero !== undefined && pagaConNumero >= totals.total && (
+                        <span className="mt-1 block text-xs font-semibold text-[#4F6F52]">
+                          Cambio: {money(pagaConNumero - totals.total)}
+                        </span>
+                      )}
+                    </label>
+                  ) : (
+                    <p className="text-xs text-[#2F3A2F]/55">
+                      Tu carrito tiene varias tiendas y cada una cobra por separado: ten el valor
+                      exacto de cada pedido.
+                    </p>
+                  )}
+                </div>
               </div>
             )}
           </section>
@@ -730,10 +878,34 @@ export const CheckoutPage = () => {
           {error && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-2xl bg-[#F2D9D0] px-4 py-3 text-sm font-medium text-[#9A3F2A]"
+              className={`flex items-start gap-2 rounded-2xl px-4 py-3 text-sm font-medium ${verificando ? 'bg-[#F8EBC2] text-[#6B5410]' : 'bg-[#F2D9D0] text-[#9A3F2A]'}`}
             >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{error}</span>
+              {verificando ? (
+                <Loader2 className="mt-0.5 h-4 w-4 shrink-0" />
+              ) : (
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              )}
+              <div className="space-y-2">
+                <span className="block">{error}</span>
+                {verificando && (
+                  <button
+                    type="button"
+                    onClick={() => void executeOrderCreation()}
+                    disabled={submitting}
+                    className="rounded-xl bg-[#FFFFFF] px-3 py-1.5 text-xs font-bold text-[#6B5410] ring-1 ring-[#6B5410]/20 disabled:opacity-50"
+                  >
+                    Consultar de nuevo mi pago
+                  </button>
+                )}
+                {intentosAgotados && (
+                  <Link
+                    to="/carrito"
+                    className="inline-block rounded-xl bg-[#FFFFFF] px-3 py-1.5 text-xs font-bold text-[#9A3F2A] ring-1 ring-[#9A3F2A]/20"
+                  >
+                    Volver al carrito
+                  </Link>
+                )}
+              </div>
             </div>
           )}
 
@@ -833,7 +1005,19 @@ export const CheckoutPage = () => {
                   </div>
                   <div className="flex items-center justify-between gap-3 border-t border-[#2F3A2F]/10 pt-2.5">
                     <dt className="text-[#2F3A2F]/65">Método de pago</dt>
-                    <dd className="font-semibold text-[#2F3A2F]">{selectedMethodLabel}</dd>
+                    <dd className="text-right font-semibold text-[#2F3A2F]">
+                      {selectedMethodLabel}
+                      {medioPago === 'tarjeta' && (
+                        <span className="block text-xs font-normal text-[#2F3A2F]/55">
+                          Prueba: {ESCENARIOS_PRUEBA.find((e) => e.id === escenario)?.label}
+                        </span>
+                      )}
+                      {medioPago === 'efectivo' && unaTienda && pagaConNumero !== undefined && (
+                        <span className="block text-xs font-normal text-[#2F3A2F]/55">
+                          Pagas con {money(pagaConNumero)} · cambio {money(pagaConNumero - totals.total)}
+                        </span>
+                      )}
+                    </dd>
                   </div>
                   {couponApplied && (
                     <div className="flex items-center justify-between gap-3 border-t border-[#2F3A2F]/10 pt-2.5">
