@@ -1,3 +1,4 @@
+import { PagosService } from '../pagos/pagos.service';
 import {
   BadRequestException,
   ConflictException,
@@ -100,7 +101,8 @@ export class AdminPanelService {
     private perfilVendedorRepo: Repository<PerfilVendedorEntity>,
     private dataSource: DataSource,
 
-    private readonly sriService: SriService
+    private readonly sriService: SriService,
+    private readonly pagosService: PagosService,
   ) {}
 
   // ───────────────────────── Utilidades ─────────────────────────
@@ -597,6 +599,18 @@ async generarRideComision(id: string) {
         },
       };
     });
+
+    // Diagrama 4.2: liberar la preautorización o anular el cobro. Si falla, el cron lo reintenta.
+    try {
+      await this.pagosService.cerrarFinanciero(id);
+      const actualizado = await this.dataSource.manager.findOne(Pedido, {
+        where: { id },
+        select: { id: true, estadoPago: true },
+      });
+      if (actualizado) resultado.pedido.estadoPago = actualizado.estadoPago;
+    } catch (error) {
+      console.error(`Cierre financiero pendiente del pedido ${id}:`, error);
+    }
 
     return {
       message: resultado.message,

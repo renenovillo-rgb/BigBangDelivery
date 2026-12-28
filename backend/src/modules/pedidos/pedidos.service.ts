@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In, IsNull, LessThan, Not, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, LessThan, Not, QueryFailedError, Repository } from 'typeorm';
 import {
   Pedido,
   type CanceladoPor,
@@ -31,6 +31,8 @@ import { SriService } from '../seller/sri/services/sri.service';
 import { MotivoPenalizacion, PenalizacionVendedor } from '../../entities/penalizacion-vendedor.entity';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { FacturaSriEntity, EstadoComprobanteSri } from '../seller/sri/entities/factura-sri.entity';
+import { Pago } from '../pagos/entities/pago.entity';
+import { PagosService } from '../pagos/pagos.service';
 
 /** Minutos que tiene el vendedor para aceptar un pedido PENDIENTE. */
 export const TIEMPO_LIMITE_ACEPTACION_MINUTOS = 30;
@@ -67,6 +69,21 @@ const CANCELABLE_POR_VENDEDOR: EstadoPedido[] = [
 const redondear = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 type ProductoConTienda = ProductoEntity & { tienda?: Tienda };
+
+/** Pedido calculado para una tienda, antes de guardarlo. */
+interface BorradorPedido {
+  tiendaId: string;
+  tienda: Tienda;
+  productos: ProductoConTienda[];
+  cantidades: Map<string, number>;
+  lineas: DetallePedido[];
+  subtotal: number;
+  descuento: number;
+  montoIva: number;
+  costoEnvio: number;
+  total: number;
+  emailComprador: string;
+}
 
 @Injectable()
 export class PedidosService {
@@ -105,8 +122,7 @@ export class PedidosService {
     @InjectRepository(Pedido) private readonly pedidoRepo: Repository<Pedido>,
     @InjectRepository(Tienda) private readonly tiendaRepo: Repository<Tienda>,
     private readonly sriService: SriService,
-
-    
+    private readonly pagosService: PagosService,
   ) {}
 
   // ───────────────────────── Comprador ─────────────────────────
@@ -154,160 +170,286 @@ export class PedidosService {
   }
 
   /**
-   * Crea los pedidos del carrito: uno por tienda, porque cada tienda factura por separado.
-   * Todo ocurre en una transacción: se validan los productos con la regla del catálogo, se
-   * descuenta el stock (bloqueando las filas) y se guarda una copia de precio e IVA por línea.
+   * Checkout (diagramas 1.3 y 4.1). Se crea un pedido por tienda, porque cada tienda
+   * factura y cobra por separado:
+   * 1. BR-04: si este checkout ya creó sus pedidos, se devuelven (reintento tras un corte).
+   * 2. BR-03: se revalidan precios, stock y tienda abierta y se calculan los totales.
+   * 3. Tarjeta: se preautoriza el total de cada pedido. Efectivo: reglas de elegibilidad (BR-10).
+   * 4. En una transacción se revalida todo otra vez (bloqueando filas), se descuenta el stock
+   *    y se guardan los pedidos con su pago. Si algo falla, se libera la preautorización.
    */
   async crearPedidos(compradorId: string, dto: CrearPedidoDto) {
-    
-    const ahora = new Date();
-      const ahoraIso = ahora.toISOString();
-      const fechaLimiteAceptacion = new Date(
-        ahora.getTime() + TIEMPO_LIMITE_ACEPTACION_MINUTOS * 60 * 1000,
-      );
+    const existentes = await this.pedidosDelCheckout(compradorId, dto.checkoutId);
+    if (existentes) return existentes;
+
+    const previo = await this.dataSource.transaction((manager) =>
+      this.calcularCarrito(manager, compradorId, dto),
+    );
+    this.pagosService.validarContraEntrega(
+      dto.medioPago,
+      previo.map((b) => b.total),
+      dto.pagaCon,
+    );
+
+    let autorizados: Pago[] = [];
+    if (dto.medioPago === 'tarjeta') {
+      autorizados = await this.pagosService.autorizarCheckout({
+        compradorId,
+        checkoutId: dto.checkoutId,
+        escenario: dto.escenarioPrueba!,
+        montos: previo.map((b) => ({ tiendaId: b.tiendaId, monto: b.total })),
+      });
+    }
+
+    try {
+      return await this.dataSource.transaction(async (manager) => {
+        const borradores = await this.calcularCarrito(manager, compradorId, dto);
+
+        if (dto.medioPago === 'tarjeta') {
+          const cambiaron = borradores.some((b) => {
+            const pago = autorizados.find((p) => p.tiendaId === b.tiendaId);
+            return !pago || Math.abs(pago.monto - b.total) >= 0.005;
+          });
+          if (cambiaron || borradores.length !== autorizados.length) {
+            throw new ConflictException(
+              'Los precios o el stock cambiaron mientras pagabas. No se te cobró nada: revisa tu carrito e inténtalo de nuevo.',
+            );
+          }
+        }
+
+        await this.descontarStock(manager, borradores);
+
+        const ahora = new Date();
+        const fechaLimiteAceptacion = new Date(
+          ahora.getTime() + TIEMPO_LIMITE_ACEPTACION_MINUTOS * 60 * 1000,
+        );
+        const notaInicial = dto.notas?.trim() || undefined;
+        const creados: Pedido[] = [];
+        const pagos = new Map<string, Pago>();
+
+        for (const b of borradores) {
+          const historialInicial: EventoHistorialPedido[] = [
+            {
+              estado: 'PENDIENTE',
+              fecha: ahora.toISOString(),
+              actor: 'comprador',
+              ...(notaInicial ? { nota: notaInicial } : {}),
+            },
+          ];
+
+          const pedido = await manager.save(
+            manager.create(Pedido, {
+              numeroPedido: await this.siguienteNumero(manager),
+              tiendaId: b.tiendaId,
+              checkoutId: dto.checkoutId,
+              compradorId,
+              nombreCliente: dto.facturacion.nombre,
+              identificacionCliente: dto.facturacion.identificacion,
+              emailCliente: b.emailComprador,
+              telefonoCliente: dto.facturacion.telefono,
+              direccionEntrega: dto.facturacion.direccion,
+              subtotal: b.subtotal,
+              descuento: b.descuento,
+              montoIva: b.montoIva,
+              costoEnvio: b.costoEnvio,
+              total: b.total,
+              medioPago: dto.medioPago,
+              estadoPedido: 'PENDIENTE',
+              estadoPago: 'pendiente',
+              fechaLimiteAceptacion,
+              notas: notaInicial ?? null,
+              historialEstados: historialInicial,
+            }),
+          );
+          for (const linea of b.lineas) linea.pedidoId = pedido.id;
+          pedido.items = await manager.save(b.lineas);
+          pedido.tienda = b.tienda;
+          creados.push(pedido);
+
+          if (dto.medioPago === 'tarjeta') {
+            const pago = autorizados.find((p) => p.tiendaId === b.tiendaId)!;
+            await this.pagosService.vincularPedido(manager, pago, pedido.id);
+            pagos.set(pedido.id, pago);
+          } else {
+            pagos.set(
+              pedido.id,
+              await this.pagosService.crearPagoContraEntrega(manager, {
+                pedidoId: pedido.id,
+                checkoutId: dto.checkoutId,
+                tiendaId: b.tiendaId,
+                compradorId,
+                metodo: dto.medioPago,
+                monto: b.total,
+                pagaCon: dto.medioPago === 'efectivo' ? dto.pagaCon : undefined,
+              }),
+            );
+          }
+        }
+
+        return {
+          pedidos: creados.map((p) =>
+            this.aVista(p, null, this.pagosService.aVista(pagos.get(p.id)!)),
+          ),
+        };
+      });
+    } catch (error) {
+      // Corrección al diagrama 4.1: autorizado pero sin pedido → se libera la retención.
+      if (autorizados.length > 0) {
+        await this.pagosService.liberarAutorizaciones(
+          autorizados,
+          'No se pudo crear el pedido: se liberó la preautorización.',
+        );
+      }
+      // Dos confirmaciones simultáneas del mismo checkout: la otra ya creó los pedidos.
+      if (error instanceof QueryFailedError && (error as { code?: string }).code === '23505') {
+        const ya = await this.pedidosDelCheckout(compradorId, dto.checkoutId);
+        if (ya) return ya;
+      }
+      throw error;
+    }
+  }
+
+  /** BR-04: pedidos que ya creó este checkout, o null si todavía no existe ninguno. */
+  private async pedidosDelCheckout(compradorId: string, checkoutId: string) {
+    const pedidos = await this.pedidoRepo.find({
+      where: { checkoutId },
+      relations: { items: true, tienda: true },
+      order: { fechaCreacion: 'ASC' },
+    });
+    if (pedidos.length === 0) return null;
+    if (pedidos.some((p) => p.compradorId !== compradorId)) {
+      throw new ForbiddenException('Este checkout no te pertenece.');
+    }
+    const pagos = await this.pagosService.mapaPorPedido(pedidos.map((p) => p.id));
+    return { pedidos: pedidos.map((p) => this.aVista(p, null, pagos.get(p.id) ?? null)) };
+  }
+
+  /**
+   * Valida el carrito con la regla del catálogo (bloqueando los productos) y calcula cada
+   * pedido por tienda, sin guardar nada. Se usa antes de cobrar y otra vez al crear.
+   */
+  private async calcularCarrito(
+    manager: EntityManager,
+    compradorId: string,
+    dto: CrearPedidoDto,
+  ): Promise<BorradorPedido[]> {
     // Se suman las líneas repetidas del mismo producto.
     const cantidades = new Map<string, number>();
     for (const item of dto.items) {
       cantidades.set(item.productoId, (cantidades.get(item.productoId) ?? 0) + item.cantidad);
     }
 
-    return this.dataSource.transaction(async (manager) => {
-      const comprador = await manager.findOne(User, { where: { id: compradorId } });
-      if (!comprador || comprador.estado !== 'activo') {
-        throw new ForbiddenException('Tu cuenta no está activa para hacer pedidos.');
-      }
+    const comprador = await manager.findOne(User, { where: { id: compradorId } });
+    if (!comprador || comprador.estado !== 'activo') {
+      throw new ForbiddenException('Tu cuenta no está activa para hacer pedidos.');
+    }
 
-      const productos = await this.bloquearProductosVisibles(manager, Array.from(cantidades.keys()));
+    const productos = await this.bloquearProductosVisibles(manager, Array.from(cantidades.keys()));
 
-      for (const [productoId, cantidad] of cantidades) {
-        const producto = productos.find((p) => p.id === productoId);
-        if (!producto) {
-          throw new ConflictException(
-            'Uno de los productos de tu carrito ya no está disponible. Actualiza tu carrito e inténtalo de nuevo.',
-          );
-        }
-        if (producto.tienda && !producto.tienda.abierta) {
-          throw new ConflictException(
-            `${producto.tienda.nombreComercial} está cerrada por ahora y no recibe pedidos. Quita sus productos del carrito o inténtalo más tarde.`,
-          );
-        }
-        if (producto.tipo === TipoItem.SERVICIO) {
-          throw new BadRequestException(
-            `"${producto.nombre}" es un servicio: solicítalo desde su ficha.`,
-          );
-        }
-        if (
-          producto.stock !== null &&
-          producto.stock !== undefined &&
-          producto.stock < cantidad
-        ) {
-          throw new ConflictException(
-            `Solo quedan ${producto.stock} de "${producto.nombre}". Ajusta la cantidad e inténtalo de nuevo.`,
-          );
-        }
-      }
-
-      const subtotalCarrito = redondear(
-        productos.reduce(
-          (acc, p) => acc + redondear(p.precio * (cantidades.get(p.id) ?? 0)),
-          0,
-        ),
-      );
-      const descuentoPorcentaje = await this.validarCupon(
-        manager,
-        compradorId,
-        dto.cupon,
-        subtotalCarrito,
-      );
-
-      // Se descuenta el stock; si llega a 0, el producto queda AGOTADO (sigue aprobado).
-      for (const producto of productos) {
-        if (producto.stock === null || producto.stock === undefined) continue;
-        producto.stock -= cantidades.get(producto.id) ?? 0;
-        if (producto.stock === 0 && producto.estado === EstadoProducto.PUBLICADO) {
-          producto.estado = EstadoProducto.AGOTADO;
-        }
-      }
-      // Se guardan sin la tienda mapeada (no es una columna del producto).
-      await manager.save(
-        ProductoEntity,
-        productos.map(({ tienda: _tienda, ...p }) => p),
-      );
-
-      const porTienda = new Map<string, ProductoConTienda[]>();
-      for (const p of productos) {
-        const lista = porTienda.get(p.tienda!.id) ?? [];
-        lista.push(p);
-        porTienda.set(p.tienda!.id, lista);
-      }
-
-      const notaInicial = dto.notas?.trim() || undefined;
-      const creados: Pedido[] = [];
-
-      for (const [tiendaId, deTienda] of porTienda) {
-        const lineas = deTienda.map((p) => {
-          const cantidad = cantidades.get(p.id)!;
-          const bruto = redondear(p.precio * cantidad);
-          const descuento = redondear((bruto * descuentoPorcentaje) / 100);
-          const valorIva = redondear(((bruto - descuento) * p.tarifaIva) / 100);
-          return manager.create(DetallePedido, {
-            productoId: p.id,
-            nombreProducto: p.nombre,
-            unidadMedida: p.unidadMedida ?? null,
-            cantidad,
-            precioUnitario: p.precio,
-            subtotal: bruto,
-            descuento,
-            tarifaIva: p.tarifaIva,
-            valorIva,
-          });
-        });
-
-        const subtotal = redondear(lineas.reduce((s, l) => s + l.subtotal, 0));
-        const descuento = redondear(lineas.reduce((s, l) => s + l.descuento, 0));
-        const montoIva = redondear(lineas.reduce((s, l) => s + l.valorIva, 0));
-        const costoEnvio = subtotal >= ENVIO_GRATIS_DESDE ? 0 : COSTO_ENVIO;
-
-        const historialInicial: EventoHistorialPedido[] = [
-          {
-            estado: 'PENDIENTE',
-            fecha: ahoraIso,
-            actor: 'comprador',
-            ...(notaInicial ? { nota: notaInicial } : {}),
-          },
-        ];
-
-        const pedido = await manager.save(
-          manager.create(Pedido, {
-            numeroPedido: await this.siguienteNumero(manager),
-            tiendaId,
-            compradorId,
-            nombreCliente: dto.facturacion.nombre,
-            identificacionCliente: dto.facturacion.identificacion,
-            emailCliente: comprador.email,
-            telefonoCliente: dto.facturacion.telefono,
-            direccionEntrega: dto.facturacion.direccion,
-            subtotal,
-            descuento,
-            montoIva,
-            costoEnvio,
-            total: redondear(subtotal - descuento + montoIva + costoEnvio),
-            medioPago: dto.medioPago,
-            estadoPedido: 'PENDIENTE',
-            estadoPago: 'pendiente',
-            fechaLimiteAceptacion,
-            notas: notaInicial ?? null,
-            historialEstados: historialInicial,
-          }),
+    for (const [productoId, cantidad] of cantidades) {
+      const producto = productos.find((p) => p.id === productoId);
+      if (!producto) {
+        throw new ConflictException(
+          'Uno de los productos de tu carrito ya no está disponible. Actualiza tu carrito e inténtalo de nuevo.',
         );
-        for (const linea of lineas) linea.pedidoId = pedido.id;
-        pedido.items = await manager.save(lineas);
-        pedido.tienda = deTienda[0].tienda!;
-        creados.push(pedido);
       }
+      if (producto.tienda && !producto.tienda.abierta) {
+        throw new ConflictException(
+          `${producto.tienda.nombreComercial} está cerrada por ahora y no recibe pedidos. Quita sus productos del carrito o inténtalo más tarde.`,
+        );
+      }
+      if (producto.tipo === TipoItem.SERVICIO) {
+        throw new BadRequestException(
+          `"${producto.nombre}" es un servicio: solicítalo desde su ficha.`,
+        );
+      }
+      if (
+        producto.stock !== null &&
+        producto.stock !== undefined &&
+        producto.stock < cantidad
+      ) {
+        throw new ConflictException(
+          `Solo quedan ${producto.stock} de "${producto.nombre}". Ajusta la cantidad e inténtalo de nuevo.`,
+        );
+      }
+    }
 
-      return { pedidos: creados.map((p) => this.aVista(p)) };
-    });
+    const subtotalCarrito = redondear(
+      productos.reduce(
+        (acc, p) => acc + redondear(p.precio * (cantidades.get(p.id) ?? 0)),
+        0,
+      ),
+    );
+    const descuentoPorcentaje = await this.validarCupon(
+      manager,
+      compradorId,
+      dto.cupon,
+      subtotalCarrito,
+    );
+
+    const porTienda = new Map<string, ProductoConTienda[]>();
+    for (const p of productos) {
+      const lista = porTienda.get(p.tienda!.id) ?? [];
+      lista.push(p);
+      porTienda.set(p.tienda!.id, lista);
+    }
+
+    const borradores: BorradorPedido[] = [];
+    for (const [tiendaId, deTienda] of porTienda) {
+      const lineas = deTienda.map((p) => {
+        const cantidad = cantidades.get(p.id)!;
+        const bruto = redondear(p.precio * cantidad);
+        const descuento = redondear((bruto * descuentoPorcentaje) / 100);
+        const valorIva = redondear(((bruto - descuento) * p.tarifaIva) / 100);
+        return manager.create(DetallePedido, {
+          productoId: p.id,
+          nombreProducto: p.nombre,
+          unidadMedida: p.unidadMedida ?? null,
+          cantidad,
+          precioUnitario: p.precio,
+          subtotal: bruto,
+          descuento,
+          tarifaIva: p.tarifaIva,
+          valorIva,
+        });
+      });
+
+      const subtotal = redondear(lineas.reduce((s, l) => s + l.subtotal, 0));
+      const descuento = redondear(lineas.reduce((s, l) => s + l.descuento, 0));
+      const montoIva = redondear(lineas.reduce((s, l) => s + l.valorIva, 0));
+      const costoEnvio = subtotal >= ENVIO_GRATIS_DESDE ? 0 : COSTO_ENVIO;
+      borradores.push({
+        tiendaId,
+        tienda: deTienda[0].tienda!,
+        productos: deTienda,
+        cantidades,
+        lineas,
+        subtotal,
+        descuento,
+        montoIva,
+        costoEnvio,
+        total: redondear(subtotal - descuento + montoIva + costoEnvio),
+        emailComprador: comprador.email,
+      });
+    }
+    return borradores;
+  }
+
+  /** Descuenta el stock; si llega a 0, el producto queda AGOTADO (sigue aprobado). */
+  private async descontarStock(manager: EntityManager, borradores: BorradorPedido[]) {
+    const productos = borradores.flatMap((b) => b.productos);
+    for (const producto of productos) {
+      if (producto.stock === null || producto.stock === undefined) continue;
+      producto.stock -= borradores[0].cantidades.get(producto.id) ?? 0;
+      if (producto.stock === 0 && producto.estado === EstadoProducto.PUBLICADO) {
+        producto.estado = EstadoProducto.AGOTADO;
+      }
+    }
+    // Se guardan sin la tienda mapeada (no es una columna del producto).
+    await manager.save(
+      ProductoEntity,
+      productos.map(({ tienda: _tienda, ...p }) => p),
+    );
   }
 
   async misPedidos(compradorId: string) {
@@ -317,8 +459,14 @@ export class PedidosService {
       order: { fechaCreacion: 'DESC' },
       take: 100,
     });
-    const facturasMap = await this.mapaFacturasPorPedido(pedidos.map((p) => p.id));
-    return pedidos.map((p) => this.aVista(p, facturasMap.get(p.id) ?? null));
+    const ids = pedidos.map((p) => p.id);
+    const [facturasMap, pagosMap] = await Promise.all([
+      this.mapaFacturasPorPedido(ids),
+      this.pagosService.mapaPorPedido(ids),
+    ]);
+    return pedidos.map((p) =>
+      this.aVista(p, facturasMap.get(p.id) ?? null, pagosMap.get(p.id) ?? null),
+    );
   }
 
   async miPedido(compradorId: string, id: string) {
@@ -327,8 +475,11 @@ export class PedidosService {
       relations: { items: true, tienda: true },
     });
     if (!pedido) throw new NotFoundException('Pedido no encontrado.');
-    const facturasMap = await this.mapaFacturasPorPedido([pedido.id]);
-    return this.aVista(pedido, facturasMap.get(pedido.id) ?? null);
+    const [facturasMap, pagosMap] = await Promise.all([
+      this.mapaFacturasPorPedido([pedido.id]),
+      this.pagosService.mapaPorPedido([pedido.id]),
+    ]);
+    return this.aVista(pedido, facturasMap.get(pedido.id) ?? null, pagosMap.get(pedido.id) ?? null);
   }
 
   /** El comprador solo puede cancelar mientras el vendedor no haya confirmado el pedido. */
@@ -353,8 +504,14 @@ export class PedidosService {
       order: { fechaCreacion: 'DESC' },
       take: 200,
     });
-    const facturasMap = await this.mapaFacturasPorPedido(pedidos.map((p) => p.id));
-    return pedidos.map((p) => this.aVista(p, facturasMap.get(p.id) ?? null));
+    const ids = pedidos.map((p) => p.id);
+    const [facturasMap, pagosMap] = await Promise.all([
+      this.mapaFacturasPorPedido(ids),
+      this.pagosService.mapaPorPedido(ids),
+    ]);
+    return pedidos.map((p) =>
+      this.aVista(p, facturasMap.get(p.id) ?? null, pagosMap.get(p.id) ?? null),
+    );
   }
 
   /** Avanza el pedido exactamente un paso; exige evidencia al entregar y genera la liquidación de comisión. */
@@ -395,9 +552,15 @@ export class PedidosService {
 
       pedido.estadoPedido = siguiente;
       pedido.historialEstados = historialActual;
-      // Sin pasarela de pagos: al entregar, el vendedor ya cobró (efectivo) o verificó la transferencia.
       if (siguiente === 'COMPLETADO') {
-        pedido.estadoPago = 'pagado';
+        if (await this.pagosService.tienePago(manager, pedido.id)) {
+          // Contra entrega: el vendedor declara lo cobrado; la captura o la conciliación
+          // se hacen al confirmar la transacción (cerrarFinanciero).
+          await this.pagosService.registrarCobro(manager, pedido.id, dto.montoCobrado);
+        } else {
+          // Pedido anterior a la pasarela: el vendedor ya cobró o verificó la transferencia.
+          pedido.estadoPago = 'pagado';
+        }
       }
       await manager.save(pedido);
 
@@ -409,6 +572,11 @@ export class PedidosService {
       pedido.tienda = tienda;
       return { pedido, detalles: pedido.items };
     });
+
+    // Diagrama 4.2: entregado → capturar el monto autorizado o conciliar el efectivo.
+    if (dto.estado === 'COMPLETADO') {
+      await this.cierreFinanciero(pedido);
+    }
 
     const emisorFacturaCliente: EmisorFacturaCliente = /^\d{13}$/.test(tienda.ruc ?? '')
       ? 'COMERCIO'
@@ -429,9 +597,12 @@ export class PedidosService {
       }
     }
 
-    const facturasMap = await this.mapaFacturasPorPedido([pedido.id]);
+    const [facturasMap, pagosMap] = await Promise.all([
+      this.mapaFacturasPorPedido([pedido.id]),
+      this.pagosService.mapaPorPedido([pedido.id]),
+    ]);
     return {
-      ...this.aVista(pedido, facturasMap.get(pedido.id) ?? null),
+      ...this.aVista(pedido, facturasMap.get(pedido.id) ?? null, pagosMap.get(pedido.id) ?? null),
       emisorFacturaCliente,
       ...(facturaSri ? { facturaSri } : {}),
     };
@@ -515,6 +686,15 @@ export class PedidosService {
 
       pedido.estadoPago = 'reembolsado';
       pedido.historialEstados = historialActual;
+      // Reembolso real del pago (tarjeta) o registro de la devolución (contra entrega).
+      try {
+        await this.pagosService.reembolsar(
+          pedido.id,
+          `Nota de Crédito ${respNc.factura.numeroFactura}.`,
+        );
+      } catch (error) {
+        console.error(`No se pudo reembolsar el pago del pedido ${pedido.numeroPedido}:`, error);
+      }
     }
 
     return {
@@ -715,6 +895,9 @@ export class PedidosService {
       },
     );
 
+    // Diagrama 4.2: cancelado, rechazado o expirado → liberar la preautorización o anular el cobro.
+    await this.cierreFinanciero(pedido);
+
     // Fuera de la transacción para que un fallo del SRI no revierta la cancelación ni el stock
     let notaCreditoSri = null;
     if (['CONFIRMADO', 'EN_PREPARACION', 'LISTO'].includes(estadoPrevio)) {
@@ -732,10 +915,28 @@ export class PedidosService {
       }
     }
 
+    const pagosMap = await this.pagosService.mapaPorPedido([pedido.id]);
     return {
-      ...this.aVista(pedido),
+      ...this.aVista(pedido, null, pagosMap.get(pedido.id) ?? null),
       ...(notaCreditoSri ? { notaCreditoSri } : {}),
     };
+  }
+
+  /**
+   * Acción financiera del estado final, fuera de la transacción del pedido: si el proveedor
+   * falla, el pedido igual queda en su estado y el cron de pagos reintenta el cierre.
+   */
+  private async cierreFinanciero(pedido: Pedido) {
+    try {
+      await this.pagosService.cerrarFinanciero(pedido.id);
+      const actualizado = await this.pedidoRepo.findOne({
+        where: { id: pedido.id },
+        select: { id: true, estadoPago: true },
+      });
+      if (actualizado) pedido.estadoPago = actualizado.estadoPago;
+    } catch (error) {
+      console.error(`Cierre financiero pendiente del pedido ${pedido.numeroPedido}:`, error);
+    }
   }
 
   private async tiendaDelVendedor(usuarioId: string): Promise<Tienda> {
@@ -800,8 +1001,13 @@ export class PedidosService {
   }
 
   /** Forma pública del pedido para el comprador y el vendedor. */
-  private aVista(p: Pedido, numeroFactura: string | null = null) {
+  private aVista(
+    p: Pedido,
+    numeroFactura: string | null = null,
+    pago: ReturnType<PagosService['aVista']> | null = null,
+  ) {
     return {
+      pago,
       id: p.id,
       numeroPedido: p.numeroPedido,
       numeroFactura,

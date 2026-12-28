@@ -7,6 +7,7 @@ import {
   ManyToOne,
   OneToMany,
   JoinColumn,
+  Index,
 } from 'typeorm';
 import { DetallePedido } from './detalle-pedido.entity';
 import { Tienda } from './tienda.entity';
@@ -14,9 +15,10 @@ import { User } from '../modules/users/entities/user.entity';
 import { ColumnNumericTransformer } from '../common/transformers/numeric.transformer';
 
 export type EstadoPedido = 'PENDIENTE' | 'CONFIRMADO' | 'EN_PREPARACION' | 'LISTO' | 'COMPLETADO' | 'CANCELADO';
-export type EstadoPago = 'pendiente' | 'pagado' | 'rechazado' | 'reembolsado';
-/** Sin pasarela de pagos, solo se aceptan medios que no requieren datos de tarjeta. */
-export const MEDIOS_PAGO = ['transferencia', 'efectivo'] as const;
+/** Resumen del pago para las pantallas; el detalle (diagrama 5.2) está en la tabla pagos. */
+export type EstadoPago = 'pendiente' | 'pagado' | 'rechazado' | 'reembolsado' | 'anulado';
+/** tarjeta pasa por la pasarela (preautorización); efectivo y transferencia se cobran al entregar. */
+export const MEDIOS_PAGO = ['tarjeta', 'transferencia', 'efectivo'] as const;
 export type MedioPago = (typeof MEDIOS_PAGO)[number];
 export type CanceladoPor = 'comprador' | 'vendedor' | 'admin' | 'sistema';
 
@@ -29,6 +31,8 @@ export interface EventoHistorialPedido {
 }
 
 @Entity('pedidos')
+// BR-04: una confirmación del checkout crea como máximo un pedido por tienda.
+@Index('UQ_pedidos_checkout_tienda', ['checkoutId', 'tiendaId'], { unique: true })
 export class Pedido {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -38,6 +42,10 @@ export class Pedido {
 
   @Column({ name: 'tienda_id' })
   tiendaId: string;
+
+  /** Checkout que creó el pedido (clave de idempotencia). Nulo en pedidos anteriores a la pasarela. */
+  @Column({ name: 'checkout_id', type: 'uuid', nullable: true })
+  checkoutId: string | null;
 
   // RESTRICT: el historial de pedidos es contable y no se borra con la tienda o el usuario.
   @ManyToOne(() => Tienda, { onDelete: 'RESTRICT' })
@@ -93,7 +101,7 @@ export class Pedido {
 
   @Column({
     type: 'enum',
-    enum: ['pendiente', 'pagado', 'rechazado', 'reembolsado'],
+    enum: ['pendiente', 'pagado', 'rechazado', 'reembolsado', 'anulado'],
     default: 'pendiente',
   })
   estadoPago: EstadoPago;

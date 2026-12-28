@@ -1,6 +1,9 @@
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsIn,
+  IsNumber,
+  Max,
+  Min,
   IsOptional,
   IsString,
   Length,
@@ -65,6 +68,14 @@ export class AvanzarPedidoDto {
   @IsString()
   @IsEvidenciaEntrega()
   evidenciaUrl?: string;
+
+  /** Efectivo o transferencia: monto que el vendedor cobró al entregar (diagrama 3.2). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'El monto cobrado no es válido.' })
+  @Min(0, { message: 'El monto cobrado no puede ser negativo.' })
+  @Max(100000)
+  montoCobrado?: number;
 }
 
 /** El vendedor debe explicar al comprador por qué cancela. */

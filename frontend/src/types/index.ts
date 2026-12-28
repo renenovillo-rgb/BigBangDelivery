@@ -1,3 +1,4 @@
+import type { PagoApi } from '../components/pagos';
 // ==========================================
 // PROYECTO BIG BAN - ESPECIFICACIÓN COMPLETA DE INTERFACES TS
 // Ruta: frontend/src/types/index.ts
@@ -30,7 +31,8 @@ export type EstadoPedido =
   | 'COMPLETADO' 
   | 'CANCELADO';
 
-export type EstadoPago = 'pendiente' | 'pagado' | 'rechazado' | 'reembolsado';
+/** Resumen del pago; el detalle está en Pedido.pago (diagrama 5.2). */
+export type EstadoPago = 'pendiente' | 'pagado' | 'rechazado' | 'reembolsado' | 'anulado';
 
 export type ModalidadServicio = 'A_DOMICILIO' | 'PRESENCIAL' | 'VIRTUAL';
 
@@ -235,6 +237,8 @@ export interface Pedido {
   medioPago: string;
   estadoPedido: EstadoPedido;
   estadoPago: EstadoPago;
+  /** Detalle del pago (null en pedidos anteriores a la pasarela). */
+  pago?: PagoApi | null;
   motivoCancelacion?: string;
   numeroFactura?: string; // Se asigna al aceptar el pedido y emitir la factura
   /** Indicaciones del comprador para la entrega */

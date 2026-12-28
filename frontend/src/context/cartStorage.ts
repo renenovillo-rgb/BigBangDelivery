@@ -151,7 +151,7 @@ export const readPendingCheckout = (): PendingCheckoutState | null => {
       items,
       couponApplied: Boolean(candidate.couponApplied),
       medioPago:
-        candidate.medioPago === 'transferencia' || candidate.medioPago === 'efectivo'
+        candidate.medioPago === 'transferencia' || candidate.medioPago === 'efectivo' || candidate.medioPago === 'tarjeta'
           ? candidate.medioPago
           : undefined,
       billing: candidate.billing,

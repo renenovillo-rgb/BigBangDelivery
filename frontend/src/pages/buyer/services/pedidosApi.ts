@@ -1,15 +1,24 @@
 import { extractNestErrorMessage } from '../../utils/nestError';
 import type { EstadoPedido, EstadoPago, EventoHistorialPedido } from '../../../types';
+import type { EscenarioPrueba, PagoApi } from '../../../components/pagos';
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:3000/api';
 
-/** Medios de pago aceptados: sin pasarela de pagos no se envían datos de tarjeta. */
-export type MedioPagoApi = 'transferencia' | 'efectivo';
+/**
+ * tarjeta: pasarela con proveedor simulado (preautoriza al confirmar y cobra al entregar).
+ * No se envían datos de tarjeta: solo el escenario de prueba.
+ */
+export type MedioPagoApi = 'tarjeta' | 'transferencia' | 'efectivo';
 
 export interface CrearPedidoPayload {
   items: { productoId: string; cantidad: number }[];
   facturacion: { identificacion: string; nombre: string; telefono: string; direccion: string };
   medioPago: MedioPagoApi;
+  /** Mismo valor en cada reintento del checkout: nunca crea dos pedidos ni cobra dos veces. */
+  checkoutId: string;
+  escenarioPrueba?: EscenarioPrueba;
+  /** Efectivo: con cuánto paga el cliente. */
+  pagaCon?: number;
   cupon?: string;
   notas?: string;
 }
@@ -45,6 +54,7 @@ export interface PedidoApi {
   medioPago: MedioPagoApi;
   estadoPedido: EstadoPedido;
   estadoPago: EstadoPago;
+  pago?: PagoApi | null;
   notas: string | null;
   motivoCancelacion: string | null;
   canceladoPor: 'comprador' | 'vendedor' | 'admin' | null;
@@ -59,6 +69,27 @@ export interface ValidacionCuponApi {
   motivo?: string;
 }
 
+/** Códigos de fallo de pago que devuelve el backend (diagrama 4.1). */
+export type CodigoErrorPago =
+  | 'PAGO_RECHAZADO'
+  | 'INTENTOS_AGOTADOS'
+  | 'PAGO_EN_VERIFICACION'
+  | 'PAGO_EN_PROCESO';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly codigo?: CodigoErrorPago;
+  readonly intentosRestantes?: number;
+
+  constructor(message: string, status: number, codigo?: CodigoErrorPago, intentosRestantes?: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.codigo = codigo;
+    this.intentosRestantes = intentosRestantes;
+  }
+}
+
 export async function request<T>(token: string, path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
@@ -71,7 +102,13 @@ export async function request<T>(token: string, path: string, init?: RequestInit
     } catch {
       // Sin cuerpo JSON
     }
-    throw new Error(extractNestErrorMessage(body, `Error ${response.status} en el servidor.`));
+    const datos = (body ?? {}) as { codigo?: CodigoErrorPago; intentosRestantes?: number };
+    throw new ApiError(
+      extractNestErrorMessage(body, `Error ${response.status} en el servidor.`),
+      response.status,
+      datos.codigo,
+      datos.intentosRestantes,
+    );
   }
   return (await response.json()) as T;
 }

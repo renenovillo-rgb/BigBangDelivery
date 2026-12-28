@@ -56,6 +56,7 @@ export const PAYMENT_STATUS: Record<EstadoPago, StatusMeta> = {
   pagado: { label: 'Pagado', tone: 'green' },
   rechazado: { label: 'Pago rechazado', tone: 'red' },
   reembolsado: { label: 'Reembolsado', tone: 'gray' },
+  anulado: { label: 'Sin cobro (anulado)', tone: 'gray' },
 };
 
 export type NormalizedStoryStatus =

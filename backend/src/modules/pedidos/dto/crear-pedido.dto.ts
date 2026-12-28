@@ -9,7 +9,10 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  IsNumber,
+  IsPositive,
   Length,
+  ValidateIf,
   Matches,
   Max,
   MaxLength,
@@ -19,6 +22,7 @@ import {
 import { IsIdentificacionEcuador } from '../../../common/validators/ecuador-id.validator';
 import { MEDIOS_PAGO, type MedioPago } from '../../../entities/pedido.entity';
 import { IsBoolean } from 'class-validator';
+import { NOMBRES_ESCENARIOS } from '../../pagos/proveedores/proveedor-simulado';
 
 const recortar = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
@@ -68,8 +72,29 @@ export class CrearPedidoDto {
   @Type(() => FacturacionDto)
   facturacion: FacturacionDto;
 
-  @IsIn(MEDIOS_PAGO, { message: 'Medio de pago no disponible. Usa transferencia o efectivo.' })
+  @IsIn(MEDIOS_PAGO, { message: 'Medio de pago no disponible. Usa tarjeta, transferencia o efectivo.' })
   medioPago: MedioPago;
+
+  /**
+   * Identifica este checkout (BR-04). El frontend lo genera al entrar al checkout y lo
+   * reutiliza en cada reintento: la misma confirmación nunca crea dos pedidos ni cobra dos veces.
+   */
+  @IsUUID('4', { message: 'Falta el identificador del checkout.' })
+  checkoutId: string;
+
+  /** Proveedor simulado: resultado que debe dar la tarjeta de prueba. */
+  @ValidateIf((o: CrearPedidoDto) => o.medioPago === 'tarjeta')
+  @IsIn(NOMBRES_ESCENARIOS, { message: 'Elige un escenario de la tarjeta de prueba.' })
+  escenarioPrueba?: string;
+
+  /** Efectivo: con cuánto paga el cliente, para que el vendedor lleve el cambio. */
+  @IsOptional()
+  @ValidateIf((o: CrearPedidoDto) => o.medioPago === 'efectivo')
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'El monto con el que pagas no es válido.' })
+  @IsPositive({ message: 'El monto con el que pagas debe ser mayor a 0.' })
+  @Max(10000)
+  pagaCon?: number;
 
   @IsOptional()
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
