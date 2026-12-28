@@ -4,7 +4,7 @@ Guía de cómo está organizada la base de datos, qué guarda cada tabla, qué p
 
 - **Motor:** PostgreSQL 16, con TypeORM desde el backend NestJS.
 - **Fuente de verdad del esquema:** las migraciones en `backend/src/database/migrations`. Las entidades (`*.entity.ts`) describen el mismo esquema en código.
-- **Última revisión:** 17 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin`, `ModeracionProductos`, `PedidosComprador`, `TrazabilidadYComisiones`, `SolicitudesServicio` y `TiendaAbierta`.
+- **Última revisión:** 17 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin`, `ModeracionProductos`, `PedidosComprador`, `TrazabilidadYComisiones`, `SolicitudesServicio` y `TiendaAbierta`. Actualizado el 27 de diciembre de 2026 con `FacturasSriNotaCredito` (notas de crédito en `facturas_sri`).
 
 > **Regla del equipo:** cada pull request que agregue una migración debe actualizar también este documento (tabla, diagrama y, si aplica, la sección de problemas conocidos).
 
@@ -333,19 +333,21 @@ El comprador pide un servicio (filas de `productos` con `tipo = 'SERVICIO'`) a s
 ### 4.6 Facturación electrónica (SRI)
 
 #### `facturas_sri`
-Facturas electrónicas generadas y enviadas al SRI.
+Facturas y notas de crédito electrónicas generadas y enviadas al SRI.
 
 | Columna | Notas |
 |---|---|
-| `vendedor_id` | FK a `perfiles_vendedor` con `RESTRICT`: no se puede borrar un perfil que tenga facturas. |
+| `vendedor_id` | FK a `perfiles_vendedor` con `RESTRICT`: no se puede borrar un perfil que tenga facturas. Nulo en las facturas de comisión que emite la plataforma. |
 | `pedido_id` | uuid, **sin FK** a `pedidos`. Opcional. |
-| `secuencial` | Único por vendedor (`vendedor_id` + `secuencial`). |
+| `tipo_comprobante` | `01` factura, `04` nota de crédito (`01` por defecto). |
+| `factura_modificada_id` | uuid de la factura que anula o corrige una nota de crédito. Opcional, sin FK. |
+| `secuencial` | Único por vendedor y tipo de comprobante (`UQ_facturas_sri_vendedor_secuencial_tipo`): facturas y notas de crédito llevan numeración separada. |
 | `clave_acceso` | Única, 49 dígitos (formato del SRI). |
 | `ambiente` | `1` pruebas, `2` producción. |
-| `estado_sri` | enum `PENDIENTE`, `FIRMADA`, `RECIBIDA`, `AUTORIZADA`, `DEVUELTA`, `NO_AUTORIZADA`. |
+| `estado_sri` | enum `PENDIENTE`, `FIRMADA`, `RECIBIDA`, `AUTORIZADA`, `DEVUELTA`, `NO_AUTORIZADA`, `ANULADA`. |
 | `xml_generado`, `xml_autorizado` | El XML firmado y el que devuelve el SRI. |
 
-Hoy solo existe el endpoint de **factura de prueba**. No hay nota de crédito al cancelar un pedido.
+Las columnas `tipo_comprobante` y `factura_modificada_id`, el estado `ANULADA` y el índice por tipo los agrega la migración `FacturasSriNotaCredito` (antes faltaban y, en una base nueva, listar facturas respondía 500).
 
 ### 4.7 Auditoría
 
