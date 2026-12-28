@@ -4,7 +4,7 @@ Guía de cómo está organizada la base de datos, qué guarda cada tabla, qué p
 
 - **Motor:** PostgreSQL 16, con TypeORM desde el backend NestJS.
 - **Fuente de verdad del esquema:** las migraciones en `backend/src/database/migrations`. Las entidades (`*.entity.ts`) describen el mismo esquema en código.
-- **Última revisión:** 17 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin`, `ModeracionProductos`, `PedidosComprador`, `TrazabilidadYComisiones`, `SolicitudesServicio` y `TiendaAbierta`.
+- **Última revisión:** 17 de diciembre de 2026, con las migraciones `EsquemaInicial`, `AuditoriaAdmin`, `ModeracionProductos`, `PedidosComprador`, `TrazabilidadYComisiones`, `SolicitudesServicio` y `TiendaAbierta`. Actualizado el 27 de diciembre de 2026 con `PasarelaPagos` (tabla `pagos`, `pedidos.checkout_id`).
 
 > **Regla del equipo:** cada pull request que agregue una migración debe actualizar también este documento (tabla, diagrama y, si aplica, la sección de problemas conocidos).
 
@@ -84,6 +84,7 @@ erDiagram
 
     pedidos ||--o{ detalle_pedidos : "contiene"
     pedidos ||--o| liquidaciones_comision : "genera al entregarse"
+    pedidos |o--o| pagos : "pedido_id (RESTRICT, nulo hasta crear el pedido)"
     productos |o--o{ detalle_pedidos : "productoId (SET NULL)"
     pedidos |o..o| facturas_sri : "pedido_id (sin FK)"
 
@@ -119,6 +120,7 @@ tiendas.vendedor_id → usuarios.id
 | `suscripciones_vendedores` | `SuscripcionVendedor` | Seed, panel admin (al aprobar tienda) | Vendedor (`GET /vendedor/tienda`), panel admin, pedidos (cálculo de comisión) |
 | `solicitudes_servicio` | `SolicitudServicio` (`entities/solicitud-servicio.entity.ts`) | Comprador (`POST /comprador/solicitudes-servicio`, cancelar), prestador (`/vendedor/solicitudes-servicio`: aceptar, rechazar, completar, cancelar) | Comprador (las suyas), prestador (las de su tienda) |
 | `liquidaciones_comision` | `LiquidacionComision` (`entities/liquidacion-comision.entity.ts`) | Pedidos (automático al pasar a `COMPLETADO`), panel admin (`PATCH /admin/commissions/:id/liquidate`) | Panel admin (`GET /admin/commissions`) |
+| `pagos` | `Pago` (`modules/pagos/entities/pago.entity.ts`) | Checkout (`POST /comprador/pedidos`: preautoriza la tarjeta o registra el cobro contra entrega), cambios de estado del pedido (capturar, liberar, anular, reembolsar), cron de pagos, admin (conciliar diferencias) | Comprador, vendedor y admin (campo `pago` de cada pedido), `GET /admin/pagos` |
 | `facturas_sri` | `FacturaSriEntity` (`modules/seller/sri/entities`) | SRI (`POST /sri/facturas/emitir-prueba`) | SRI (`GET /sri/facturas`) |
 | `servicios` | `Servicio` (`entities/servicio.entity.ts`) | Nadie | Nadie |
 | `auditoria_admin` | `AuditoriaAdmin` (`entities/auditoria-admin.entity.ts`) | Panel admin (cada acción) | Panel admin (`GET /admin/audit`) |
@@ -250,10 +252,11 @@ Una compra de un comprador **a una sola tienda**. Si el carrito trae productos d
 | `comprador_id` | FK a `usuarios` con `RESTRICT`: no se puede borrar un usuario con pedidos. |
 | `nombre_cliente`, `identificacion_cliente`, `email_cliente`, `telefono_cliente`, `direccion_entrega` | Copia de los datos de facturación y entrega en el momento de la compra. El email sale de la cuenta, no del formulario. El panel admin no los muestra (datos personales). |
 | `subtotal`, `monto_iva`, `costo_envio`, `descuento`, `total` | numeric(10,2), calculados en el backend (sección 6.2). El frontend nunca envía montos. |
-| `medio_pago` | `efectivo` o `transferencia`. Tarjeta no se acepta hasta tener pasarela. |
+| `checkout_id` | uuid, nulo en pedidos anteriores a la pasarela. Índice único con `tienda_id` (`UQ_pedidos_checkout_tienda`): una confirmación del checkout crea como máximo un pedido por tienda (BR-04). |
+| `medio_pago` | `tarjeta` (pasarela, hoy con proveedor simulado), `efectivo` o `transferencia`. |
 | `notas` | Indicaciones del comprador para la entrega. Opcional. |
 | `estadoPedido` | enum, ver [flujo del pedido](#pedido). La columna está en camelCase. |
-| `estadoPago` | enum `pendiente`, `pagado`, `rechazado`, `reembolsado`. Pasa a `pagado` cuando el vendedor marca el pedido como `COMPLETADO` (cobro contra entrega o transferencia verificada por la tienda). |
+| `estadoPago` | enum `pendiente`, `pagado`, `rechazado`, `reembolsado`, `anulado`. Es un **resumen** del pago: lo actualiza el módulo de pagos según el estado de `pagos.estado` (ver `pagos`). En pedidos sin fila en `pagos` (anteriores a la pasarela) sigue pasando a `pagado` al marcar `COMPLETADO`. |
 | `motivo_cancelacion`, `cancelado_por` | Se llenan al cancelar. `cancelado_por`: `comprador`, `vendedor` o `admin`. |
 | `historial_estados` | `jsonb` (`[]` por defecto). Guarda cada transición `{ estado, fecha, actor, nota?, evidenciaUrl? }`. Para pasar a `COMPLETADO` exige `evidenciaUrl` (foto de entrega). |
 
@@ -269,6 +272,21 @@ Registro interno de la comisión facturada por la plataforma al comercio cuando 
 | `emisor_factura_cliente` | enum `COMERCIO` (tienda con RUC de 13 dígitos) o `PLATAFORMA_TERCEROS`. |
 | `estado_liquidacion` | enum `PENDIENTE` o `LIQUIDADO` (cuando administración concilia el pago con el comercio). |
 | `fecha_emision`, `fecha_liquidacion` | `timestamptz`. |
+
+#### `pagos`
+El pago de cada pedido, con la máquina de estados del diagrama 5.2 de User Flows v2 (ver `docs/pagos.md`). Con tarjeta, la fila se crea **antes** del pedido (preautorización) y se enlaza al crearlo; los intentos rechazados quedan sin `pedido_id`.
+
+| Columna | Notas |
+|---|---|
+| `pedido_id` | FK a `pedidos` con `RESTRICT`, nula hasta que el pedido existe. |
+| `checkout_id`, `intento` | Checkout del comprador y número de intento (máximo 3 rechazados, N2). |
+| `metodo`, `proveedor` | `tarjeta` + `simulado`, o `efectivo`/`transferencia` + `manual`. |
+| `estado` | enum `pagos_estado_enum`: `PENDIENTE`, `EN_VERIFICACION`, `RECHAZADO`, `AUTORIZADO`, `LIBERADO`, `CAPTURADO_PARCIAL`, `CAPTURADO`, `REEMBOLSADO`, `POR_COBRAR`, `COBRADO`, `CON_DIFERENCIA`, `ANULADO`, `CONCILIADO`. |
+| `monto`, `monto_capturado`, `monto_reembolsado` | numeric(10,2). `monto` es el total del pedido. |
+| `paga_con`, `monto_cobrado` | Efectivo: con cuánto paga el cliente y lo que el vendedor declara haber cobrado al entregar. |
+| `clave_idempotencia` | Única: `checkout:intento:tienda`. Es la clave que recibe el proveedor, para que un reintento nunca cobre dos veces. |
+| `referencia_proveedor`, `autorizacion_vence`, `motivo_rechazo`, `escenario_prueba` | Datos del proveedor; `escenario_prueba` solo lo usa el proveedor simulado. |
+| `historial` | `jsonb` con cada transición `{ estado, fecha, nota? }`. |
 
 #### `detalle_pedidos`
 Las líneas de un pedido. Se borran junto con su pedido (`CASCADE`).
@@ -286,13 +304,14 @@ Con `tarifa_iva` y `valor_iva` por línea se puede armar la factura del SRI de u
 
 | Endpoint | Rol | Qué hace |
 |---|---|---|
-| `POST /comprador/pedidos` | comprador | Crea los pedidos del carrito (`items`, `facturacion`, `medioPago`, `cupon`, `notas`). Valida que cada producto siga visible en el catálogo y tenga stock, y descuenta el stock. |
+| `POST /comprador/pedidos` | comprador | Crea los pedidos del carrito (`items`, `facturacion`, `medioPago`, `checkoutId`, `escenarioPrueba` con tarjeta, `pagaCon` en efectivo, `cupon`, `notas`). Valida que cada producto siga visible en el catálogo y tenga stock, cobra según `docs/pagos.md` y descuenta el stock. Reenviar el mismo `checkoutId` devuelve los pedidos ya creados. |
 | `GET /comprador/pedidos/validar-cupon` | comprador | Valida `HORIZONTE10` (subtotal mínimo \$10,00 y primer pedido no cancelado del usuario). |
 | `GET /comprador/pedidos`, `GET /comprador/pedidos/:id` | comprador | Solo sus pedidos (incluye `historialEstados`). |
 | `PATCH /comprador/pedidos/:id/cancelar` | comprador | Solo si sigue `PENDIENTE`. Devuelve el stock. |
 | `GET /vendedor/pedidos?estado=` | vendedor | Pedidos de su tienda (incluye `historialEstados`). |
-| `PATCH /vendedor/pedidos/:id/estado` | vendedor | Avanza **un** paso (`{ estado, nota?, evidenciaUrl? }`). Pasar a `COMPLETADO` exige `evidenciaUrl` y genera la fila en `liquidaciones_comision`. |
+| `PATCH /vendedor/pedidos/:id/estado` | vendedor | Avanza **un** paso (`{ estado, nota?, evidenciaUrl?, montoCobrado? }`). Pasar a `COMPLETADO` exige `evidenciaUrl` (y `montoCobrado` en efectivo o transferencia), genera la fila en `liquidaciones_comision` y cierra el pago (captura o conciliación). |
 | `PATCH /vendedor/pedidos/:id/cancelar` | vendedor | Desde `PENDIENTE` hasta `LISTO`, con `motivo` obligatorio. Devuelve el stock. |
+| `GET /admin/pagos?estado=`, `PATCH /admin/pagos/:id/conciliar` | administrador | Lista los pagos para conciliar y resuelve los cobros `CON_DIFERENCIA` (`{ nota }`). |
 | `GET /admin/commissions`, `PATCH /admin/commissions/:id/liquidate` | administrador | Consulta liquidaciones de comisiones consolidadas y marca liquidaciones como `LIQUIDADO` (auditado en `auditoria_admin`). |
 
 ### 4.5b Solicitudes de servicio
