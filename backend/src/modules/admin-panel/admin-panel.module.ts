@@ -16,6 +16,7 @@ import { SolicitudHistoriaEntity } from '../seller/entities/solicitud-historia.e
 import { PerfilVendedorEntity } from '../seller/entities/perfil-vendedor.entity';
 import { SolicitudPerfilEntity } from '../seller/entities/solicitud-perfil.entity';
 import { SriModule } from '../seller/sri/sri.module';
+import { PagosModule } from '../pagos/pagos.module';
 
 @Module({
   imports: [
@@ -35,6 +36,7 @@ import { SriModule } from '../seller/sri/sri.module';
       PerfilVendedorEntity,
     ]),
     SriModule,
+    PagosModule,
   ],
   controllers: [AdminPanelController],
   providers: [AdminPanelService],
