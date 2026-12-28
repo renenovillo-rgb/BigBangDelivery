@@ -54,6 +54,68 @@ function normalizarCampo(valor: unknown): string {
   return String(valor).trim();
 }
 
+/** Fila con observaciones en una carga masiva (Excel o CSV). */
+export interface ErrorImportacion {
+  hoja: string;
+  fila: number;
+  nombre: string;
+  errores: string[];
+}
+
+interface ContextoImportacion {
+  catPorId: Map<string, Categoria>;
+  catPorNombre: Map<string, Categoria>;
+  hoyEcuador: string;
+}
+
+/**
+ * Lee un CSV (RFC 4180): campos entre comillas con comas, saltos de línea y comillas
+ * dobles escapadas (""). El separador se detecta en la primera línea: punto y coma
+ * si aparece más que la coma (así exporta Excel con configuración regional en español).
+ */
+export function parsearCsv(texto: string): string[][] {
+  const primeraLinea = texto.split(/\r?\n/, 1)[0] ?? '';
+  const cuenta = (c: string) => primeraLinea.split(c).length - 1;
+  const sep = cuenta(';') > cuenta(',') ? ';' : ',';
+
+  const filas: string[][] = [];
+  let fila: string[] = [];
+  let campo = '';
+  let enComillas = false;
+
+  for (let i = 0; i < texto.length; i++) {
+    const c = texto[i];
+    if (enComillas) {
+      if (c === '"' && texto[i + 1] === '"') {
+        campo += '"';
+        i++;
+      } else if (c === '"') {
+        enComillas = false;
+      } else {
+        campo += c;
+      }
+    } else if (c === '"') {
+      enComillas = true;
+    } else if (c === sep) {
+      fila.push(campo);
+      campo = '';
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && texto[i + 1] === '\n') i++;
+      fila.push(campo);
+      filas.push(fila);
+      fila = [];
+      campo = '';
+    } else {
+      campo += c;
+    }
+  }
+  if (campo !== '' || fila.length > 0) {
+    fila.push(campo);
+    filas.push(fila);
+  }
+  return filas;
+}
+
 
 @Injectable()
 export class SellerService {
@@ -652,16 +714,9 @@ export class SellerService {
       );
     }
 
-    const categorias = await this.categoriaRepo.find({ where: { activa: true } });
-    const catPorId = new Map(categorias.map((c) => [c.id.toLowerCase(), c]));
-    const catPorNombre = new Map(categorias.map((c) => [c.nombre.trim().toLowerCase(), c]));
-
-    const hoyEcuador = new Intl.DateTimeFormat('sv-SE', {
-      timeZone: 'America/Guayaquil',
-    }).format(new Date());
-
+    const contexto = await this.contextoImportacion();
     const productosValidos: ProductoEntity[] = [];
-    const errores: Array<{ hoja: string; fila: number; nombre: string; errores: string[] }> = [];
+    const errores: ErrorImportacion[] = [];
     let totalFilas = 0;
 
     for (const { hoja, tipoFijo, nombre: nombreHoja } of hojasEncontradas) {
@@ -682,165 +737,277 @@ export class SellerService {
         continue;
       }
 
-      const leerCol = (row: ExcelJS.Row, col: string): string => {
-        const idx = encabezados.get(col);
-        if (!idx) return '';
-        return this.extraerTextoCelda(row.getCell(idx).value);
-      };
-
       for (let rowNum = 2; rowNum <= hoja.rowCount; rowNum++) {
         const row = hoja.getRow(rowNum);
-        const nombre = leerCol(row, 'nombre');
-        const descripcion = leerCol(row, 'descripcion');
-        const precioTxt = leerCol(row, 'precio');
-
-        if (!nombre && !descripcion && !precioTxt) continue;
+        const leer = (col: string): string => {
+          const idx = encabezados.get(col);
+          return idx ? this.extraerTextoCelda(row.getCell(idx).value) : '';
+        };
+        if (!leer('nombre') && !leer('descripcion') && !leer('precio')) continue;
         totalFilas++;
 
-        const erroresFila: string[] = [];
-
-        if (!nombre) erroresFila.push('El nombre es obligatorio.');
-        else if (nombre.length > 150) erroresFila.push('El nombre supera los 150 caracteres.');
-
-        if (!descripcion) erroresFila.push('La descripción es obligatoria.');
-        else if (descripcion.length > 1000) {
-          erroresFila.push('La descripción supera los 1000 caracteres.');
-        }
-
-        const precio = this.parsearNumero(precioTxt);
-        if (!Number.isFinite(precio) || precio <= 0 || precio > 999999.99) {
-          erroresFila.push('El precio debe ser un número mayor a 0.');
-        }
-
-        const tarifaIvaTxt = leerCol(row, 'tarifa_iva');
-        const tarifaIva = tarifaIvaTxt === '' ? 15 : Number(tarifaIvaTxt);
-        if (tarifaIva !== 0 && tarifaIva !== 15) {
-          erroresFila.push('tarifa_iva solo puede ser 0 o 15.');
-        }
-
-        const categoriaTxt = leerCol(row, 'categoria');
-        let categoriaId = CATEGORIA_GENERAL;
-        let categoriaNombre: string | null = null;
-        if (categoriaTxt && categoriaTxt !== CATEGORIA_GENERAL) {
-          const key = categoriaTxt.toLowerCase();
-          const encontrada = catPorId.get(key) ?? catPorNombre.get(key);
-          if (!encontrada) {
-            erroresFila.push(`La categoría "${categoriaTxt}" no existe o está desactivada.`);
-          } else {
-            categoriaId = encontrada.id;
-            categoriaNombre = encontrada.nombre;
-          }
-        }
-
-        let stock: number | null = null;
-        let unidadMedida: string | null = null;
-        let fechaCaducidad: string | null = null;
-        let condicionesAlmacenamiento: string | null = null;
-        let duracionServicio: string | null = null;
-        let modalidadServicio: ModalidadServicio | null = null;
-        let cuposDiarios: number | null = null;
-
-        if (tipoFijo === TipoItem.PERECIBLE || tipoFijo === TipoItem.NO_PERECIBLE) {
-          const stockTxt = leerCol(row, 'stock');
-          const stockNum = Number(stockTxt);
-          if (stockTxt === '' || !Number.isInteger(stockNum) || stockNum < 0) {
-            erroresFila.push('stock debe ser un número entero mayor o igual a 0.');
-          } else {
-            stock = stockNum;
-          }
-
-          unidadMedida = leerCol(row, 'unidad_medida');
-          if (!unidadMedida) erroresFila.push('unidad_medida es obligatoria.');
-          else if (unidadMedida.length > 50) {
-            erroresFila.push('unidad_medida no puede superar los 50 caracteres.');
-          }
-        }
-
-        if (tipoFijo === TipoItem.PERECIBLE) {
-          fechaCaducidad = leerCol(row, 'fecha_caducidad');
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaCaducidad)) {
-            erroresFila.push('fecha_caducidad debe tener formato YYYY-MM-DD.');
-          } else if (fechaCaducidad < hoyEcuador) {
-            erroresFila.push('fecha_caducidad no puede estar vencida.');
-          }
-
-          condicionesAlmacenamiento = leerCol(row, 'condiciones_almacenamiento');
-          if (!condicionesAlmacenamiento) {
-            erroresFila.push('condiciones_almacenamiento es obligatorio.');
-          } else if (condicionesAlmacenamiento.length > 300) {
-            erroresFila.push('condiciones_almacenamiento no puede superar los 300 caracteres.');
-          }
-        }
-
-        if (tipoFijo === TipoItem.SERVICIO) {
-          duracionServicio = leerCol(row, 'duracion_servicio');
-          if (!duracionServicio) erroresFila.push('duracion_servicio es obligatorio.');
-          else if (duracionServicio.length > 50) {
-            erroresFila.push('duracion_servicio no puede superar los 50 caracteres.');
-          }
-
-          const modTxt = leerCol(row, 'modalidad_servicio').toUpperCase();
-          if (!Object.values(ModalidadServicio).includes(modTxt as ModalidadServicio)) {
-            erroresFila.push('modalidad_servicio debe ser PRESENCIAL, A_DOMICILIO o VIRTUAL.');
-          } else {
-            modalidadServicio = modTxt as ModalidadServicio;
-          }
-
-          const cuposTxt = leerCol(row, 'cupos_diarios');
-          const cuposNum = Number(cuposTxt);
-          if (cuposTxt === '' || !Number.isInteger(cuposNum) || cuposNum < 1) {
-            erroresFila.push('cupos_diarios debe ser un entero mayor o igual a 1.');
-          } else {
-            cuposDiarios = cuposNum;
-          }
-        }
-
-        const imagenUrl = leerCol(row, 'imagen_url');
-        if (imagenUrl) {
-          try {
-            const parsed = new URL(imagenUrl);
-            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-              erroresFila.push('imagen_url debe iniciar con http:// o https://');
-            }
-          } catch {
-            erroresFila.push('imagen_url no es una URL válida.');
-          }
-        }
-
-        if (erroresFila.length > 0) {
+        const resultado = this.validarFilaImportacion(leer, tipoFijo, perfil.id, contexto);
+        if (resultado.errores.length > 0) {
           errores.push({
             hoja: nombreHoja,
             fila: rowNum,
-            nombre: nombre || '(sin nombre)',
-            errores: erroresFila,
+            nombre: leer('nombre') || '(sin nombre)',
+            errores: resultado.errores,
           });
-          continue;
+        } else if (resultado.producto) {
+          productosValidos.push(resultado.producto);
         }
-
-        productosValidos.push(
-          this.productoRepo.create({
-            vendedorId: perfil.id,
-            categoriaId,
-            categoriaNombre: categoriaNombre as any,
-            nombre,
-            descripcion,
-            precio: Number(precio.toFixed(2)),
-            tarifaIva,
-            tipo: tipoFijo,
-            estado: EstadoProducto.PENDIENTE_REVISION,
-            imagenUrl: imagenUrl || (null as any),
-            stock: stock as any,
-            unidadMedida: unidadMedida as any,
-            fechaCaducidad: fechaCaducidad as any,
-            condicionesAlmacenamiento: condicionesAlmacenamiento as any,
-            duracionServicio: duracionServicio as any,
-            modalidadServicio: modalidadServicio as any,
-            cuposDiarios: cuposDiarios as any,
-          }),
-        );
       }
     }
 
+    return this.guardarImportacion(usuarioId, perfil.id, productosValidos, errores, totalFilas);
+  }
+
+  // ==========================================
+  // 2.c CARGA MASIVA DE INVENTARIO DESDE CSV
+  // ==========================================
+
+  /**
+   * Importa un CSV con una fila por producto o servicio. A diferencia del Excel (una hoja
+   * por tipo), el CSV es una sola tabla: la columna "tipo" indica PERECIBLE, NO_PERECIBLE
+   * o SERVICIO. Acepta coma o punto y coma como separador (Excel en español exporta con ;).
+   * Mismas reglas que el Excel: todo o nada, y lo creado queda en revisión del administrador.
+   */
+  async importarProductosCsv(usuarioId: string, fileBuffer: Buffer) {
+    const perfil = await this.getVendedorAutenticado(usuarioId);
+    await this.validarTiendaNoSuspendida(usuarioId);
+
+    // UTF-8 por defecto; si no lo es (Excel guarda "CSV" en Windows-1252), se lee como latin1
+    // para conservar tildes y eñes.
+    const utf8 = fileBuffer.toString('utf8');
+    const texto = (utf8.includes('\uFFFD') ? fileBuffer.toString('latin1') : utf8).replace(/^\uFEFF/, '');
+    const filas = parsearCsv(texto);
+    const encabezado = filas[0]?.map((c) => c.trim().toLowerCase()) ?? [];
+    if (encabezado.every((c) => !c)) {
+      throw new BadRequestException('El CSV está vacío. La primera fila debe tener los encabezados.');
+    }
+
+    const faltantes = ['tipo', 'nombre', 'descripcion', 'precio'].filter((c) => !encabezado.includes(c));
+    if (faltantes.length > 0) {
+      throw new BadRequestException(
+        `Al CSV le faltan columnas obligatorias: ${faltantes.join(', ')}. Descarga la plantilla para ver el formato.`,
+      );
+    }
+
+    const columnas = new Map(encabezado.map((c, i) => [c, i]));
+    const contexto = await this.contextoImportacion();
+    const productosValidos: ProductoEntity[] = [];
+    const errores: ErrorImportacion[] = [];
+    let totalFilas = 0;
+
+    for (let i = 1; i < filas.length; i++) {
+      const fila = filas[i];
+      const leer = (col: string): string => {
+        const idx = columnas.get(col);
+        return idx === undefined ? '' : (fila[idx] ?? '').trim();
+      };
+      if (fila.every((c) => !c.trim())) continue;
+      totalFilas++;
+
+      // Número de línea del archivo (la 1 es el encabezado), para que el vendedor la ubique.
+      const numeroFila = i + 1;
+      const tipoTxt = leer('tipo').toUpperCase().replace(/[\s-]+/g, '_');
+      if (!Object.values(TipoItem).includes(tipoTxt as TipoItem)) {
+        errores.push({
+          hoja: 'CSV',
+          fila: numeroFila,
+          nombre: leer('nombre') || '(sin nombre)',
+          errores: ['tipo debe ser PERECIBLE, NO_PERECIBLE o SERVICIO.'],
+        });
+        continue;
+      }
+
+      const resultado = this.validarFilaImportacion(leer, tipoTxt as TipoItem, perfil.id, contexto);
+      if (resultado.errores.length > 0) {
+        errores.push({
+          hoja: 'CSV',
+          fila: numeroFila,
+          nombre: leer('nombre') || '(sin nombre)',
+          errores: resultado.errores,
+        });
+      } else if (resultado.producto) {
+        productosValidos.push(resultado.producto);
+      }
+    }
+
+    if (totalFilas === 0) {
+      throw new BadRequestException('El CSV no tiene productos: agrega al menos una fila bajo los encabezados.');
+    }
+
+    return this.guardarImportacion(usuarioId, perfil.id, productosValidos, errores, totalFilas);
+  }
+
+  /** Categorías activas y fecha de hoy, compartidas por todas las filas de una importación. */
+  private async contextoImportacion(): Promise<ContextoImportacion> {
+    const categorias = await this.categoriaRepo.find({ where: { activa: true } });
+    return {
+      catPorId: new Map(categorias.map((c) => [c.id.toLowerCase(), c])),
+      catPorNombre: new Map(categorias.map((c) => [c.nombre.trim().toLowerCase(), c])),
+      hoyEcuador: new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Guayaquil' }).format(new Date()),
+    };
+  }
+
+  /**
+   * Valida una fila de la carga masiva (Excel o CSV) y arma el producto en revisión.
+   * `leer` devuelve el texto de una columna por su encabezado (vacío si no existe).
+   */
+  private validarFilaImportacion(
+    leer: (col: string) => string,
+    tipo: TipoItem,
+    vendedorId: string,
+    { catPorId, catPorNombre, hoyEcuador }: ContextoImportacion,
+  ): { errores: string[]; producto?: ProductoEntity } {
+    const erroresFila: string[] = [];
+    const nombre = leer('nombre');
+    const descripcion = leer('descripcion');
+
+    if (!nombre) erroresFila.push('El nombre es obligatorio.');
+    else if (nombre.length > 150) erroresFila.push('El nombre supera los 150 caracteres.');
+
+    if (!descripcion) erroresFila.push('La descripción es obligatoria.');
+    else if (descripcion.length > 1000) {
+      erroresFila.push('La descripción supera los 1000 caracteres.');
+    }
+
+    const precio = this.parsearNumero(leer('precio'));
+    if (!Number.isFinite(precio) || precio <= 0 || precio > 999999.99) {
+      erroresFila.push('El precio debe ser un número mayor a 0.');
+    }
+
+    const tarifaIvaTxt = leer('tarifa_iva');
+    const tarifaIva = tarifaIvaTxt === '' ? 15 : Number(tarifaIvaTxt);
+    if (tarifaIva !== 0 && tarifaIva !== 15) {
+      erroresFila.push('tarifa_iva solo puede ser 0 o 15.');
+    }
+
+    const categoriaTxt = leer('categoria');
+    let categoriaId = CATEGORIA_GENERAL;
+    let categoriaNombre: string | null = null;
+    if (categoriaTxt && categoriaTxt !== CATEGORIA_GENERAL) {
+      const key = categoriaTxt.toLowerCase();
+      const encontrada = catPorId.get(key) ?? catPorNombre.get(key);
+      if (!encontrada) {
+        erroresFila.push(`La categoría "${categoriaTxt}" no existe o está desactivada.`);
+      } else {
+        categoriaId = encontrada.id;
+        categoriaNombre = encontrada.nombre;
+      }
+    }
+
+    let stock: number | null = null;
+    let unidadMedida: string | null = null;
+    let fechaCaducidad: string | null = null;
+    let condicionesAlmacenamiento: string | null = null;
+    let duracionServicio: string | null = null;
+    let modalidadServicio: ModalidadServicio | null = null;
+    let cuposDiarios: number | null = null;
+
+    if (tipo === TipoItem.PERECIBLE || tipo === TipoItem.NO_PERECIBLE) {
+      const stockTxt = leer('stock');
+      const stockNum = Number(stockTxt);
+      if (stockTxt === '' || !Number.isInteger(stockNum) || stockNum < 0) {
+        erroresFila.push('stock debe ser un número entero mayor o igual a 0.');
+      } else {
+        stock = stockNum;
+      }
+
+      unidadMedida = leer('unidad_medida');
+      if (!unidadMedida) erroresFila.push('unidad_medida es obligatoria.');
+      else if (unidadMedida.length > 50) {
+        erroresFila.push('unidad_medida no puede superar los 50 caracteres.');
+      }
+    }
+
+    if (tipo === TipoItem.PERECIBLE) {
+      fechaCaducidad = leer('fecha_caducidad');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaCaducidad)) {
+        erroresFila.push('fecha_caducidad debe tener formato YYYY-MM-DD.');
+      } else if (fechaCaducidad < hoyEcuador) {
+        erroresFila.push('fecha_caducidad no puede estar vencida.');
+      }
+
+      condicionesAlmacenamiento = leer('condiciones_almacenamiento');
+      if (!condicionesAlmacenamiento) {
+        erroresFila.push('condiciones_almacenamiento es obligatorio.');
+      } else if (condicionesAlmacenamiento.length > 300) {
+        erroresFila.push('condiciones_almacenamiento no puede superar los 300 caracteres.');
+      }
+    }
+
+    if (tipo === TipoItem.SERVICIO) {
+      duracionServicio = leer('duracion_servicio');
+      if (!duracionServicio) erroresFila.push('duracion_servicio es obligatorio.');
+      else if (duracionServicio.length > 50) {
+        erroresFila.push('duracion_servicio no puede superar los 50 caracteres.');
+      }
+
+      const modTxt = leer('modalidad_servicio').toUpperCase();
+      if (!Object.values(ModalidadServicio).includes(modTxt as ModalidadServicio)) {
+        erroresFila.push('modalidad_servicio debe ser PRESENCIAL, A_DOMICILIO o VIRTUAL.');
+      } else {
+        modalidadServicio = modTxt as ModalidadServicio;
+      }
+
+      const cuposTxt = leer('cupos_diarios');
+      const cuposNum = Number(cuposTxt);
+      if (cuposTxt === '' || !Number.isInteger(cuposNum) || cuposNum < 1) {
+        erroresFila.push('cupos_diarios debe ser un entero mayor o igual a 1.');
+      } else {
+        cuposDiarios = cuposNum;
+      }
+    }
+
+    const imagenUrl = leer('imagen_url');
+    if (imagenUrl) {
+      try {
+        const parsed = new URL(imagenUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          erroresFila.push('imagen_url debe iniciar con http:// o https://');
+        }
+      } catch {
+        erroresFila.push('imagen_url no es una URL válida.');
+      }
+    }
+
+    if (erroresFila.length > 0) return { errores: erroresFila };
+
+    return {
+      errores: [],
+      producto: this.productoRepo.create({
+        vendedorId,
+        categoriaId,
+        categoriaNombre: categoriaNombre as any,
+        nombre,
+        descripcion,
+        precio: Number(precio.toFixed(2)),
+        tarifaIva,
+        tipo,
+        estado: EstadoProducto.PENDIENTE_REVISION,
+        imagenUrl: imagenUrl || (null as any),
+        stock: stock as any,
+        unidadMedida: unidadMedida as any,
+        fechaCaducidad: fechaCaducidad as any,
+        condicionesAlmacenamiento: condicionesAlmacenamiento as any,
+        duracionServicio: duracionServicio as any,
+        modalidadServicio: modalidadServicio as any,
+        cuposDiarios: cuposDiarios as any,
+      }),
+    };
+  }
+
+  /** Guarda la carga masiva: todo o nada, dentro del límite del plan y en una transacción. */
+  private async guardarImportacion(
+    usuarioId: string,
+    vendedorId: string,
+    productosValidos: ProductoEntity[],
+    errores: ErrorImportacion[],
+    totalFilas: number,
+  ) {
     // Regla todo o nada: si existe al menos un error, no se guarda ningún producto
     if (errores.length > 0) {
       return {
@@ -856,7 +1023,7 @@ export class SellerService {
     if (planActivo && Number.isFinite(planActivo.limiteProductos)) {
       const productosActuales = await this.productoRepo.count({
         where: {
-          vendedorId: perfil.id,
+          vendedorId,
           estado: Not(EstadoProducto.DESACTIVADO),
         },
       });

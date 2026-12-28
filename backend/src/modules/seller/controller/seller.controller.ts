@@ -121,6 +121,26 @@ export class SellerController {
     return this.sellerService.importarProductosExcel(this.extractUserId(req), file.buffer);
   }
 
+  /** Carga de inventario desde un CSV (una fila por producto, columna "tipo"). */
+  @Post('productos/importar-csv')
+  @UseInterceptors(
+    FileInterceptor('archivo', {
+      limits: { fileSize: 2 * 1024 * 1024 }, // Máx 2 MB
+    }),
+  )
+  importarProductosCsv(
+    @Req() req: any,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    if (!file) {
+      throw new BadRequestException('Debes adjuntar un archivo CSV en el campo "archivo".');
+    }
+    if (!file.originalname.toLowerCase().endsWith('.csv')) {
+      throw new BadRequestException('Solo se permiten archivos .csv.');
+    }
+    return this.sellerService.importarProductosCsv(this.extractUserId(req), file.buffer);
+  }
+
   @Post('productos')
   createProducto(@Req() req: any, @Body() dto: CreateProductDto) {
     return this.sellerService.createProducto(this.extractUserId(req), dto);
