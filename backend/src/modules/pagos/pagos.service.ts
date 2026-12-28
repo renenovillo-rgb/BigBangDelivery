@@ -382,7 +382,7 @@ export class PagosService {
               manager,
               pago,
               'CON_DIFERENCIA',
-              `Diferencia de ${dif > 0 ? '+' : ''}$${dif.toFixed(2)} entre lo cobrado y el total: la revisa el administrador.`,
+              `Diferencia de ${dif > 0 ? '+' : '-'}$${Math.abs(dif).toFixed(2)} entre lo cobrado y el total: la revisa el administrador.`,
             );
           }
         }
