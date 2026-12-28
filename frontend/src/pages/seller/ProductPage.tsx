@@ -1,8 +1,8 @@
-import { useState, useRef } from 'react';
+import { useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import {
   AlertTriangle, CalendarClock, EyeOff, Eye, ImagePlus, LayoutGrid, Minus, Package, Pencil, Plus,
-  Search, Trash2, Wrench, X, Download, FileSpreadsheet, Upload,
+  Search, Trash2, Wrench, X, FileSpreadsheet, Upload,
 } from 'lucide-react';
 import type { EstadoProducto, ModalidadServicio, Producto, TipoItem } from '../../types';
 import { EMPTY_PRODUCT_FORM } from './sellerData';
@@ -10,7 +10,8 @@ import type { ProductForm } from './sellerData';
 import { isLowStock, useSeller } from './sellerContext';
 import { Button, Card, Chip, ConfirmModal, EmptyState, Field, Modal, PageHeading, Pill, ProductThumb } from '../../components/ui';
 import { ITEM_TYPE, PRODUCT_STATUS, dateKey, daysUntil, inputCls, money } from '../../components/utils';
-import { sellerApi, type  ImportarExcelResultado } from './services/sellerApi';
+import { sellerApi, type ImportarExcelResultado } from './services/sellerApi';
+import { InventoryImportModal } from './InventoryImportModal';
 
 type TypeFilter = 'TODOS' | TipoItem;
 type StatusFilter = 'TODOS' | 'PUBLICADOS' | 'EN_REVISION' | 'BORRADORES' | 'RECHAZADOS' | 'PAUSADOS';
@@ -85,9 +86,9 @@ export const SellerProductsPage = () => {
   const [errors, setErrors] = useState<Errors>({});
   const [toDelete, setToDelete] = useState<Producto | null>(null);
 
-  const excelInputRef = useRef<HTMLInputElement | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [downloadingTemplate, setDownloadingTemplate] = useState(false);
-  const [importingExcel, setImportingExcel] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<ImportarExcelResultado | null>(null);
 
   const handleDownloadTemplate = async () => {
@@ -102,19 +103,13 @@ export const SellerProductsPage = () => {
     }
   };
 
-  const handleImportExcel = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    if (!file.name.toLowerCase().endsWith('.xlsx')) {
-      notify('Selecciona un archivo Excel válido (.xlsx).', 'error');
-      return;
-    }
-
-    setImportingExcel(true);
+  const handleImport = async (file: File) => {
+    setImporting(true);
     try {
-      const result = await sellerApi.importarProductosExcel(file);
+      const result = file.name.toLowerCase().endsWith('.csv')
+        ? await sellerApi.importarProductosCsv(file)
+        : await sellerApi.importarProductosExcel(file);
+      setImportOpen(false);
       setImportResult(result);
       notify(
         result.creados > 0
@@ -126,9 +121,9 @@ export const SellerProductsPage = () => {
         await refrescarProductos();
       }
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Error al importar el archivo Excel.', 'error');
+      notify(err instanceof Error ? err.message : 'No se pudo cargar el archivo.', 'error');
     } finally {
-      setImportingExcel(false);
+      setImporting(false);
     }
   };
 
@@ -196,28 +191,8 @@ export const SellerProductsPage = () => {
         subtitle={`${products.length} de ${plan.limiteProductos} publicaciones de tu ${plan.nombre}. Los cambios pasan por revisión antes de mostrarse.`}
         action={(
           <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={excelInputRef}
-              type="file"
-              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-              onChange={handleImportExcel}
-              className="sr-only"
-            />
-            <Button
-              variant="secondary"
-              onClick={handleDownloadTemplate}
-              disabled={downloadingTemplate}
-            >
-              <Download className="h-4 w-4" />
-              {downloadingTemplate ? 'Descargando…' : 'Plantilla Excel'}
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => excelInputRef.current?.click()}
-              disabled={importingExcel}
-            >
-              <Upload className="h-4 w-4" />
-              {importingExcel ? 'Importando…' : 'Importar Excel'}
+            <Button variant="secondary" onClick={() => setImportOpen(true)}>
+              <Upload className="h-4 w-4" /> Cargar inventario
             </Button>
             <Button onClick={openCreate}>
               <Plus className="h-5 w-5" /> Nuevo producto o servicio
@@ -514,11 +489,21 @@ export const SellerProductsPage = () => {
         />
       )}
 
+      {importOpen && (
+        <InventoryImportModal
+          importing={importing}
+          downloadingExcel={downloadingTemplate}
+          onImport={handleImport}
+          onDownloadExcel={handleDownloadTemplate}
+          onClose={() => setImportOpen(false)}
+        />
+      )}
+
       {importResult && (
         <Modal
           wide
           onClose={() => setImportResult(null)}
-          title="Resultado de importación Excel"
+          title="Resultado de la carga de inventario"
           subtitle="Los productos importados entran con estado «En revisión»."
           footer={<Button onClick={() => setImportResult(null)}>Entendido</Button>}
         >

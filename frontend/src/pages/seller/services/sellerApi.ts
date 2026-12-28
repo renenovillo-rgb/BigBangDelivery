@@ -150,6 +150,42 @@ export interface ImportarExcelResultado {
   errores: ImportarExcelError[];
 }
 
+/** Sube un archivo de carga masiva (campo "archivo", como espera FileInterceptor). */
+async function subirArchivoInventario(
+  ruta: 'importar-excel' | 'importar-csv',
+  archivo: File,
+  descripcion: string,
+): Promise<ImportarExcelResultado> {
+  const token =
+    localStorage.getItem('tokenAcceso') ??
+    localStorage.getItem('access_token') ??
+    localStorage.getItem('token');
+
+  const formData = new FormData();
+  formData.append('archivo', archivo);
+
+  const response = await fetch(`${API_BASE_URL}/vendedor/productos/${ruta}`, {
+    method: 'POST',
+    // Sin 'Content-Type': fetch pone el boundary de multipart/form-data
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: formData,
+  });
+
+  if (!response.ok) {
+    let errorBody: unknown = null;
+    try {
+      errorBody = await response.json();
+    } catch {
+      // Sin cuerpo JSON
+    }
+    throw new Error(
+      extractNestErrorMessage(errorBody, `Error ${response.status} al importar ${descripcion}.`),
+    );
+  }
+
+  return (await response.json()) as ImportarExcelResultado;
+}
+
 /** Solo conserva URLs http/https válidas; devuelve undefined si está vacía o es Base64. */
 function sanitizeHttpUrl(url?: string): string | undefined {
   const clean = url?.trim();
@@ -553,37 +589,8 @@ export const sellerApi = {
     window.URL.revokeObjectURL(url);
   },
 
-  importarProductosExcel: async (archivo: File): Promise<ImportarExcelResultado> => {
-    const token =
-      localStorage.getItem('tokenAcceso') ??
-      localStorage.getItem('access_token') ??
-      localStorage.getItem('token');
+  importarProductosExcel: (archivo: File) => subirArchivoInventario('importar-excel', archivo, 'el Excel'),
 
-    const formData = new FormData();
-    // El campo debe llamarse exactamente "archivo" (FileInterceptor('archivo'))
-    formData.append('archivo', archivo);
-
-    const response = await fetch(`${API_BASE_URL}/vendedor/productos/importar-excel`, {
-      method: 'POST',
-      headers: {
-        // NO poner 'Content-Type': fetch asigna automáticamente el boundary de multipart/form-data
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: formData,
-    });
-
-    if (!response.ok) {
-      let errorBody: unknown = null;
-      try {
-        errorBody = await response.json();
-      } catch {
-        // Sin cuerpo JSON
-      }
-      throw new Error(
-        extractNestErrorMessage(errorBody, `Error ${response.status} al importar el Excel.`),
-      );
-    }
-
-    return (await response.json()) as ImportarExcelResultado;
-  },
+  /** CSV con una fila por producto o servicio; la columna "tipo" indica cuál es. */
+  importarProductosCsv: (archivo: File) => subirArchivoInventario('importar-csv', archivo, 'el CSV'),
 };
