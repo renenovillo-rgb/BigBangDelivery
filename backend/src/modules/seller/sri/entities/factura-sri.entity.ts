@@ -21,7 +21,7 @@ export enum EstadoComprobanteSri {
 }
 
 @Entity('facturas_sri')
-@Index(['vendedorId', 'secuencial', 'tipoComprobante'], { unique: true })
+@Index('UQ_facturas_sri_vendedor_secuencial_tipo', ['vendedorId', 'secuencial', 'tipoComprobante'], { unique: true })
 export class FacturaSriEntity {
   @PrimaryGeneratedColumn('uuid')
   id: string;
