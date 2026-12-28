@@ -814,7 +814,7 @@ export const CheckoutPage = () => {
                           setError(null);
                         }}
                         placeholder={`Ej: ${Math.ceil(totals.total / 5) * 5}`}
-                        className={`${BUYER_INPUT_CLS} mt-1 bg-[#FFFFFF]`}
+                        className={`${BUYER_INPUT_CLS} mt-1 rounded-xl !bg-[#FFFFFF] px-3 py-2 ring-1 ring-black/10 focus:ring-2 focus:ring-[#4F6F52]`}
                       />
                       {pagaConNumero !== undefined && pagaConNumero >= totals.total && (
                         <span className="mt-1 block text-xs font-semibold text-[#4F6F52]">
