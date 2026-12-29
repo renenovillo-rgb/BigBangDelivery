@@ -145,6 +145,8 @@ export interface AdminLiquidacionComision {
   sriNumeroFactura?: string | null;
   sriClaveAcceso?: string | null;
   sriEstado?: string | null;
+  montoPenalizaciones?: number;
+  penalizacionesPendientesTienda?: number;
   tienda?: {
     id: string;
     nombreComercial: string;

@@ -82,6 +82,7 @@ export interface SellerComision {
   facturaSriId: string | null;
   sriNumeroFactura: string | null;
   sriEstado: string | null;
+  montoPenalizaciones?: number;
 }
 
 export interface ResumenComisiones {
@@ -93,6 +94,8 @@ export interface ResumenComisiones {
   cantidadTotal: number;
   cantidadPendientes: number;
   cantidadLiquidadas: number;
+  totalPenalizacionesPendientes?: number;
+  totalPenalizacionesAplicadas?: number;
 }
 
 export interface SellerComisionesResponse {

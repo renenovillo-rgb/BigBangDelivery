@@ -17,6 +17,7 @@ import { PerfilVendedorEntity } from '../seller/entities/perfil-vendedor.entity'
 import { SolicitudPerfilEntity } from '../seller/entities/solicitud-perfil.entity';
 import { SriModule } from '../seller/sri/sri.module';
 import { PagosModule } from '../pagos/pagos.module';
+import { PenalizacionVendedor } from '../../entities/penalizacion-vendedor.entity';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { PagosModule } from '../pagos/pagos.module';
       SolicitudHistoriaEntity,
       SolicitudPerfilEntity,
       PerfilVendedorEntity,
+      PenalizacionVendedor,
     ]),
     SriModule,
     PagosModule,

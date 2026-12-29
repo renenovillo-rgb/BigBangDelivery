@@ -75,7 +75,7 @@ export const SellerCommissionsPage = () => {
       )}
 
       {resumen && (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <div className="rounded-2xl bg-white p-4 ring-1 ring-black/5">
             <p className="text-xs font-semibold text-[#6B7A6B]">Venta bruta</p>
             <p className="mt-1 text-xl font-extrabold text-[#2F3A2F]">
@@ -100,6 +100,23 @@ export const SellerCommissionsPage = () => {
               {money(resumen.totalLiquidado)}
             </p>
           </div>
+          <div className="rounded-2xl bg-white p-4 ring-1 ring-black/5">
+            <p className="text-xs font-semibold text-[#6B7A6B]">Multas pendientes</p>
+            <p
+              className={`mt-1 text-xl font-extrabold ${
+                Number(resumen.totalPenalizacionesPendientes ?? 0) > 0
+                  ? 'text-[#991B1B]'
+                  : 'text-[#2F3A2F]'
+              }`}
+            >
+              {money(resumen.totalPenalizacionesPendientes ?? 0)}
+            </p>
+            {Number(resumen.totalPenalizacionesAplicadas ?? 0) > 0 && (
+              <p className="mt-0.5 text-[11px] text-[#6B7A6B]">
+                Ya descontado: {money(resumen.totalPenalizacionesAplicadas ?? 0)}
+              </p>
+            )}
+          </div>
         </div>
       )}
 
@@ -117,6 +134,7 @@ export const SellerCommissionsPage = () => {
                   <th className="px-4 py-3">Pedido</th>
                   <th className="px-4 py-3 text-right">Venta bruta</th>
                   <th className="px-4 py-3 text-right">Comisión</th>
+                  <th className="px-4 py-3 text-right">Multas</th>
                   <th className="px-4 py-3 text-right">Neto</th>
                   <th className="px-4 py-3">Estado</th>
                   <th className="px-4 py-3 text-right">Documentos</th>
@@ -139,6 +157,15 @@ export const SellerCommissionsPage = () => {
                       <td className="px-4 py-3 text-right">{money(it.montoBrutoPedido)}</td>
                       <td className="px-4 py-3 text-right font-semibold text-[#4F6F52]">
                         -{money(it.montoComision)} ({it.porcentajeComision}%)
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {Number(it.montoPenalizaciones ?? 0) > 0 ? (
+                          <span className="font-semibold text-[#991B1B]">
+                            -{money(it.montoPenalizaciones ?? 0)}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-[#6B7A6B]">—</span>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right font-extrabold text-[#2F3A2F]">
                         {money(it.montoNetoComercio)}

@@ -13,6 +13,7 @@ import { PlanSuscripcion } from '../../entities/plan-suscripcion.entity';
 import { LiquidacionComision } from '../../entities/liquidacion-comision.entity';
 import { AdminPanelModule } from '../admin-panel/admin-panel.module';
 import { SriModule } from './sri/sri.module';
+import { PenalizacionVendedor } from '../../entities/penalizacion-vendedor.entity';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { SriModule } from './sri/sri.module';
       SuscripcionVendedor,
       PlanSuscripcion,
       LiquidacionComision,
+      PenalizacionVendedor,
     ]),
     AdminPanelModule,
     SriModule,
