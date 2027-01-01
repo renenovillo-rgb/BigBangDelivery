@@ -108,4 +108,14 @@ export class LiquidacionComision {
 
   @Column({ name: 'sri_estado', type: 'varchar', length: 20, nullable: true })
   sriEstado: string | null;
+
+  @Column({
+    name: 'monto_penalizaciones',
+    type: 'decimal',
+    precision: 10,
+    scale: 2,
+    default: 0,
+    transformer: new ColumnNumericTransformer(),
+  })
+  montoPenalizaciones: number;
 }

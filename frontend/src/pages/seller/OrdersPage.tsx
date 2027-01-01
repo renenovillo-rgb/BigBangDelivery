@@ -300,17 +300,29 @@ export const SellerOrdersPage = () => {
 
   useEffect(() => {
     if (!real) return;
-    sellerApi
-      .getPenalizaciones()
-      .then((res) => {
-        setPenalizaciones(Array.isArray(res?.penalizaciones) ? res.penalizaciones : []);
-        setTotalPendienteMultas(Number(res?.totalPendiente) || 0);
-      })
-      .catch(() => {
-        setPenalizaciones([]);
-        setTotalPendienteMultas(0);
-      });
-  }, [real, orders.length]);
+
+    const cargarPenalizaciones = () => {
+      sellerApi
+        .getPenalizaciones()
+        .then((res) => {
+          setPenalizaciones(Array.isArray(res?.penalizaciones) ? res.penalizaciones : []);
+          setTotalPendienteMultas(Number(res?.totalPendiente) || 0);
+        })
+        .catch(() => {
+          setPenalizaciones([]);
+          setTotalPendienteMultas(0);
+        });
+    };
+
+    cargarPenalizaciones();
+
+    const intervalId = setInterval(() => {
+      void refrescarPedidos();
+      cargarPenalizaciones();
+    }, 20_000);
+
+    return () => clearInterval(intervalId);
+  }, [real, orders.length, refrescarPedidos]);
 
   // Modal de Nota de Crédito SRI (pedidos COMPLETADO con factura)
   const [creditNoteId, setCreditNoteId] = useState<string | null>(null);

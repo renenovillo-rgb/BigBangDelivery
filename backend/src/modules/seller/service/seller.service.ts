@@ -23,6 +23,7 @@ import { User } from '../../users/entities/user.entity';
 import { ConfigurarTiendaDto } from '../dto/configurar-tienda.dto';
 import * as ExcelJS from 'exceljs';
 import { LiquidacionComision } from '../../../entities/liquidacion-comision.entity';
+import { PenalizacionVendedor } from '../../../entities/penalizacion-vendedor.entity';
 
 /** Categoría por defecto de los productos sin categoría elegida (no existe en la tabla categorias). */
 const CATEGORIA_GENERAL = 'cat-general';
@@ -140,6 +141,8 @@ export class SellerService {
 
     @InjectRepository(LiquidacionComision)
     private readonly comisionRepo: Repository<LiquidacionComision>,
+
+    @InjectRepository(PenalizacionVendedor) private penalizacionRepo: Repository<PenalizacionVendedor>
   ) {}
 
   /**
@@ -1151,14 +1154,25 @@ export class SellerService {
       order: { fechaEmision: 'DESC' },
     });
 
+    const rawPendientes = await this.penalizacionRepo
+      .createQueryBuilder('pv')
+      .select('COALESCE(SUM(pv.monto), 0)', 'total')
+      .where('pv.tiendaId = :tiendaId', { tiendaId: tienda.id })
+      .andWhere('pv.estado = :estado', { estado: 'PENDIENTE_DESCUENTO' })
+      .getRawOne<{ total: string }>();
+
+    const totalPenalizacionesPendientes = redondear(Number(rawPendientes?.total ?? 0));
+
     const resumen = items.reduce(
       (acc, it) => {
         const bruto = Number(it.montoBrutoPedido ?? 0);
         const com = Number(it.montoComision ?? 0);
         const neto = Number(it.montoNetoComercio ?? 0);
+        const pen = Number(it.montoPenalizaciones ?? 0);
 
         acc.totalBrutoVendido += bruto;
         acc.totalComisiones += com;
+        acc.totalPenalizacionesAplicadas += pen;
         acc.totalNeto += neto;
         if (it.estadoLiquidacion === 'LIQUIDADO') {
           acc.totalLiquidado += neto;
@@ -1172,6 +1186,7 @@ export class SellerService {
       {
         totalBrutoVendido: 0,
         totalComisiones: 0,
+        totalPenalizacionesAplicadas: 0,
         totalNeto: 0,
         totalPendiente: 0,
         totalLiquidado: 0,
@@ -1186,6 +1201,8 @@ export class SellerService {
         ...resumen,
         totalBrutoVendido: redondear(resumen.totalBrutoVendido),
         totalComisiones: redondear(resumen.totalComisiones),
+        totalPenalizacionesAplicadas: redondear(resumen.totalPenalizacionesAplicadas),
+        totalPenalizacionesPendientes,
         totalNeto: redondear(resumen.totalNeto),
         totalPendiente: redondear(resumen.totalPendiente),
         totalLiquidado: redondear(resumen.totalLiquidado),
@@ -1198,6 +1215,7 @@ export class SellerService {
         montoBrutoPedido: Number(item.montoBrutoPedido),
         porcentajeComision: Number(item.porcentajeComision),
         montoComision: Number(item.montoComision),
+        montoPenalizaciones: Number(item.montoPenalizaciones ?? 0),
         montoNetoComercio: Number(item.montoNetoComercio),
         estadoLiquidacion: item.estadoLiquidacion,
         emisorFacturaCliente: item.emisorFacturaCliente,

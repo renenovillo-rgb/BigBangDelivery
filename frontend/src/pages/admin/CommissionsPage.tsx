@@ -395,8 +395,20 @@ const handleDownloadRide = async (target: AdminLiquidacionComision) => {
                           ({item.porcentajeComision}%)
                         </span>
                       </td>
-                      <td className="py-3.5 pr-3 text-right font-extrabold text-[#2F3A2F]">
-                        {money(item.montoNetoComercio)}
+                      <td className="py-3.5 pr-3 text-right">
+                        <span className="font-extrabold text-[#2F3A2F]">
+                          {money(item.montoNetoComercio)}
+                        </span>
+                        {Number(item.montoPenalizaciones ?? 0) > 0 && (
+                          <span className="block text-[11px] font-semibold text-[#991B1B]">
+                            Multa: -{money(item.montoPenalizaciones ?? 0)}
+                          </span>
+                        )}
+                        {!isLiquidado && Number(item.penalizacionesPendientesTienda ?? 0) > 0 && (
+                          <span className="block text-[11px] font-semibold text-[#92400E]">
+                            Por descontar: {money(item.penalizacionesPendientesTienda ?? 0)}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 pr-3">
                         <Pill
@@ -538,52 +550,94 @@ const handleDownloadRide = async (target: AdminLiquidacionComision) => {
 
             {/* Desglose financiero exacto */}
             <div className="overflow-hidden rounded-2xl bg-[#FFFFFF] ring-1 ring-black/5">
-              <div className="border-b border-[#2F3A2F]/10 bg-[#D9E7D6]/50 px-4 py-2.5 text-xs font-bold uppercase tracking-wide text-[#355238]">
-                Conciliación financiera del pedido #{previewItem.pedido?.numeroPedido ?? ''}
-              </div>
-              <div className="divide-y divide-[#2F3A2F]/10 px-4 text-sm">
-                <div className="flex items-center justify-between py-3">
-                  <div>
-                    <p className="font-semibold text-[#2F3A2F]">Monto bruto vendido del pedido</p>
-                    <p className="text-xs text-[#2F3A2F]/55">
-                      Total cobrado al comprador (subtotal + IVA + envío - descuentos)
-                    </p>
-                  </div>
-                  <span className="font-bold text-[#2F3A2F]">
-                    {money(previewItem.montoBrutoPedido)}
-                  </span>
-                </div>
+  <div className="border-b border-[#2F3A2F]/10 bg-[#D9E7D6]/50 px-4 py-2.5 text-xs font-bold uppercase tracking-wide text-[#355238]">
+    Conciliación financiera del pedido #{previewItem.pedido?.numeroPedido ?? ''}
+  </div>
 
-                <div className="flex items-center justify-between py-3">
-                  <div>
-                    <p className="font-semibold text-[#4A6B4E]">
-                      Comisión plataforma BigBan ({previewItem.porcentajeComision}%)
-                    </p>
-                    <p className="text-xs text-[#2F3A2F]/55">
-                      Valor facturado por BigBan al comercio según su plan de suscripción vigente
-                    </p>
-                  </div>
-                  <span className="font-bold text-[#4A6B4E]">
-                    -{money(previewItem.montoComision)}
-                  </span>
-                </div>
+  <div className="divide-y divide-[#2F3A2F]/10 px-4 text-sm">
+    {/* Fila: Venta bruta */}
+    <div className="flex items-center justify-between py-3">
+      <div>
+        <p className="font-semibold text-[#2F3A2F]">Monto bruto vendido del pedido</p>
+        <p className="text-xs text-[#2F3A2F]/55">
+          Total cobrado al comprador (subtotal + IVA + envío - descuentos)
+        </p>
+      </div>
+      <span className="font-bold text-[#2F3A2F]">
+        {money(previewItem.montoBrutoPedido)}
+      </span>
+    </div>
 
-                <div className="flex items-center justify-between bg-[#F7F5EC]/60 py-3.5">
-                  <div>
-                    <p className="text-base font-extrabold text-[#2F3A2F]">
-                      Neto correspondiente al comercio
-                    </p>
-                    <p className="text-xs text-[#2F3A2F]/60">
-                      Venta bruta ({money(previewItem.montoBrutoPedido)}) − Comisión BigBan (
-                      {money(previewItem.montoComision)})
-                    </p>
-                  </div>
-                  <span className="text-lg font-extrabold text-[#2F3A2F]">
-                    {money(previewItem.montoNetoComercio)}
-                  </span>
-                </div>
-              </div>
-            </div>
+    {/* Fila: Comisión */}
+    <div className="flex items-center justify-between py-3">
+      <div>
+        <p className="font-semibold text-[#4A6B4E]">
+          Comisión plataforma BigBan ({previewItem.porcentajeComision}%)
+        </p>
+        <p className="text-xs text-[#2F3A2F]/55">
+          Valor facturado por BigBan al comercio según su plan de suscripción vigente
+        </p>
+      </div>
+      <span className="font-bold text-[#4A6B4E]">
+        -{money(previewItem.montoComision)}
+      </span>
+    </div>
+
+    {/* Fila independiente: Penalizaciones aplicadas */}
+    {Number(previewItem.montoPenalizaciones ?? 0) > 0 && (
+      <div className="flex items-center justify-between py-3">
+        <div>
+          <p className="font-semibold text-[#991B1B]">
+            Descuento por penalizaciones
+          </p>
+          <p className="text-xs text-[#2F3A2F]/55">
+            Multas pendientes aplicadas en esta liquidación
+          </p>
+        </div>
+        <span className="font-bold text-[#991B1B]">
+          -{money(previewItem.montoPenalizaciones ?? 0)}
+        </span>
+      </div>
+    )}
+
+    {/* Fila independiente: Aviso de multas pendientes */}
+    {previewItem.estadoLiquidacion === 'PENDIENTE' &&
+      Number(previewItem.penalizacionesPendientesTienda ?? 0) > 0 && (
+        <div className="-mx-4 flex items-center justify-between bg-[#FEF3C7]/40 px-4 py-3">
+          <div>
+            <p className="font-semibold text-[#92400E]">
+              Aviso: multas pendientes de la tienda
+            </p>
+            <p className="text-xs text-[#92400E]/80">
+              Al marcar como liquidado se intentarán descontar automáticamente de este pago.
+            </p>
+          </div>
+          <span className="font-bold text-[#92400E]">
+            -{money(previewItem.penalizacionesPendientesTienda ?? 0)}
+          </span>
+        </div>
+      )}
+
+    {/* Fila: Neto al comercio */}
+    <div className="-mx-4 flex items-center justify-between bg-[#F7F5EC]/60 px-4 py-3.5">
+      <div>
+        <p className="text-base font-extrabold text-[#2F3A2F]">
+          Neto correspondiente al comercio
+        </p>
+        <p className="text-xs text-[#2F3A2F]/60">
+          Venta bruta ({money(previewItem.montoBrutoPedido)}) − Comisión BigBan (
+          {money(previewItem.montoComision)})
+          {Number(previewItem.montoPenalizaciones ?? 0) > 0
+            ? ` − Penalizaciones (${money(previewItem.montoPenalizaciones ?? 0)})`
+            : ''}
+        </p>
+      </div>
+      <span className="text-lg font-extrabold text-[#2F3A2F]">
+        {money(previewItem.montoNetoComercio)}
+      </span>
+    </div>
+  </div>
+</div>
 
             {/* Esquema de facturación al comprador */}
             <div className="rounded-2xl bg-[#FFFFFF] p-4 text-xs leading-relaxed text-[#2F3A2F]/80 ring-1 ring-black/5">
@@ -650,7 +704,11 @@ const handleDownloadRide = async (target: AdminLiquidacionComision) => {
       {confirmLiquidate && (
         <ConfirmModal
           title={`Liquidar ${confirmLiquidate.numeroFacturaPlataforma}`}
-          text={`Se marcará como liquidada la comisión de ${money(confirmLiquidate.montoComision)} (neto comercio: ${money(confirmLiquidate.montoNetoComercio)}) para “${confirmLiquidate.tienda?.nombreComercial ?? 'la tienda'}” y quedará registrado en la bitácora administrativa.`}
+          text={
+              Number(confirmLiquidate.penalizacionesPendientesTienda ?? 0) > 0
+                ? `Se marcará como liquidada la comisión de ${money(confirmLiquidate.montoComision)} para “${confirmLiquidate.tienda?.nombreComercial ?? 'la tienda'}”. Atención: esta tienda tiene ${money(confirmLiquidate.penalizacionesPendientesTienda ?? 0)} en multas pendientes que se descontarán automáticamente del neto (${money(confirmLiquidate.montoNetoComercio)}) según saldo disponible.`
+                : `Se marcará como liquidada la comisión de ${money(confirmLiquidate.montoComision)} (neto comercio: ${money(confirmLiquidate.montoNetoComercio)}) para “${confirmLiquidate.tienda?.nombreComercial ?? 'la tienda'}” y quedará registrado en la bitácora administrativa.`
+            }
           confirmLabel={
             busyId === confirmLiquidate.id ? 'Liquidando…' : 'Sí, marcar como liquidado'
           }

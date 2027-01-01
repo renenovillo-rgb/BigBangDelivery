@@ -38,6 +38,7 @@ import PDFDocument from 'pdfkit';
 import { SriService } from '../seller/sri/services/sri.service';
 import path from 'path';
 import * as fs from 'fs';
+import { PenalizacionVendedor } from '../../entities/penalizacion-vendedor.entity';
 
 const LIMITE_POR_DEFECTO = 100;
 const LIMITE_MAXIMO = 500;
@@ -103,6 +104,9 @@ export class AdminPanelService {
 
     private readonly sriService: SriService,
     private readonly pagosService: PagosService,
+
+    @InjectRepository(PenalizacionVendedor)
+    private penalizacionRepo: Repository<PenalizacionVendedor>,
   ) {}
 
   // ───────────────────────── Utilidades ─────────────────────────
@@ -770,6 +774,7 @@ async generarRideComision(id: string) {
       montoBrutoPedido: item.montoBrutoPedido,
       porcentajeComision: item.porcentajeComision,
       montoComision: item.montoComision,
+      montoPenalizaciones: item.montoPenalizaciones ?? 0,
       montoNetoComercio: item.montoNetoComercio,
       emisorFacturaCliente: item.emisorFacturaCliente,
       estadoLiquidacion: item.estadoLiquidacion,
@@ -811,7 +816,7 @@ async generarRideComision(id: string) {
     const { skip, take } = this.paginacion(page, limit);
     const redondear = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
-    const [items, rawTotals] = await Promise.all([
+    const [items, rawTotals, rawPenalizaciones] = await Promise.all([
       this.comisionRepo.find({
         relations: { tienda: true, pedido: true },
         order: { fechaEmision: 'DESC' },
@@ -850,7 +855,18 @@ async generarRideComision(id: string) {
           cantidadPendientes: string;
           cantidadLiquidadas: string;
         }>(),
+      this.penalizacionRepo
+        .createQueryBuilder('pv')
+        .select('pv.tiendaId', 'tiendaId')
+        .addSelect('COALESCE(SUM(pv.monto), 0)', 'totalPendiente')
+        .where('pv.estado = :estado', { estado: 'PENDIENTE_DESCUENTO' })
+        .groupBy('pv.tiendaId')
+        .getRawMany<{ tiendaId: string; totalPendiente: string }>(),
     ]);
+
+    const pendientesPorTienda = new Map<string, number>(
+      rawPenalizaciones.map((p) => [p.tiendaId, redondear(Number(p.totalPendiente ?? 0))]),
+    );
 
     return {
       resumen: {
@@ -863,11 +879,16 @@ async generarRideComision(id: string) {
         cantidadPendientes: Number(rawTotals?.cantidadPendientes ?? 0),
         cantidadLiquidadas: Number(rawTotals?.cantidadLiquidadas ?? 0),
       },
-      items: items.map((item) => this.formatearComision(item)),
+      items: items.map((item) => ({
+        ...this.formatearComision(item),
+        penalizacionesPendientesTienda: pendientesPorTienda.get(item.tiendaId) ?? 0,
+      })),
     };
   }
 
   async liquidarComision(id: string, adminId: string) {
+    const redondear = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
     const actualizada = await this.dataSource.transaction(async (manager) => {
       const comision = await manager.findOne(LiquidacionComision, {
         where: { id },
@@ -880,6 +901,29 @@ async generarRideComision(id: string) {
         throw new ConflictException('Esta liquidación ya fue marcada como liquidada.');
       }
 
+      const pendientes = await manager.find(PenalizacionVendedor, {
+        where: { tiendaId: comision.tiendaId, estado: 'PENDIENTE_DESCUENTO' },
+        order: { fechaCreacion: 'ASC' },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      let disponible = redondear(Number(comision.montoNetoComercio));
+      let totalPenalizaciones = 0;
+      const penalizacionesAplicadasIds: string[] = [];
+
+      for (const penalizacion of pendientes) {
+        const monto = redondear(Number(penalizacion.monto));
+        if (monto <= disponible) {
+          penalizacion.estado = 'APLICADA';
+          await manager.save(penalizacion);
+          disponible = redondear(disponible - monto);
+          totalPenalizaciones = redondear(totalPenalizaciones + monto);
+          penalizacionesAplicadasIds.push(penalizacion.id);
+        }
+      }
+
+      comision.montoPenalizaciones = totalPenalizaciones;
+      comision.montoNetoComercio = disponible;
       comision.estadoLiquidacion = 'LIQUIDADO';
       comision.fechaLiquidacion = new Date();
       await manager.save(comision);
@@ -895,6 +939,8 @@ async generarRideComision(id: string) {
             pedidoId: comision.pedidoId,
             tiendaId: comision.tiendaId,
             montoComision: comision.montoComision,
+            montoPenalizaciones: totalPenalizaciones,
+            penalizacionesAplicadasIds,
             montoNetoComercio: comision.montoNetoComercio,
           },
         },
@@ -1296,13 +1342,50 @@ async generarRideComision(id: string) {
         align: 'right',
       });
 
+        const montoPenalizaciones = Number(comision.montoPenalizaciones ?? 0);
+      if (montoPenalizaciones > 0) {
+        y += rowH;
+        doc.rect(left, y, contentW, rowH).fillAndStroke('#FEF2F2', BORDER);
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(9.5)
+          .fillColor('#991B1B')
+          .text('Descuento por penalizaciones', colConceptoX, y + 9, { width: 250 });
+        doc
+          .font('Helvetica')
+          .fontSize(7.5)
+          .fillColor(MUTED)
+          .text('Multas pendientes aplicadas en esta liquidación', colConceptoX, y + 22, {
+            width: 250,
+          });
+        doc
+          .font('Helvetica')
+          .fontSize(8.5)
+          .fillColor(MUTED)
+          .text('Penalizaciones', colRefX, y + 14, { width: 75 });
+        doc
+          .font('Helvetica')
+          .fontSize(8.5)
+          .fillColor('#991B1B')
+          .text('—', colBaseX, y + 14, { width: 60, align: 'right' });
+        doc
+          .font('Helvetica-Bold')
+          .fontSize(9.5)
+          .fillColor('#991B1B')
+          .text(`-${money(montoPenalizaciones)}`, colMontoX, y + 14, {
+            width: 80,
+            align: 'right',
+          });
+      }
     y += rowH + 18;
 
     // --- BLOQUE DE TOTALES ALINEADO A LA DERECHA ---
     const totW = 245;
     const totX = right - totW;
+    const hasPenalizaciones = montoPenalizaciones > 0;
+    const boxH = hasPenalizaciones ? 100 : 82;
 
-    doc.roundedRect(totX, y, totW, 82, 6).fillAndStroke('#FFFFFF', BORDER);
+    doc.roundedRect(totX, y, totW, boxH, 6).fillAndStroke('#FFFFFF', BORDER);
 
     doc
       .font('Helvetica')
@@ -1328,18 +1411,33 @@ async generarRideComision(id: string) {
         align: 'right',
       });
 
+      if (hasPenalizaciones) {
+      doc
+        .font('Helvetica')
+        .fontSize(9)
+        .fillColor(MUTED)
+        .text('Penalizaciones aplicadas', totX + 12, y + 47)
+        .font('Helvetica-Bold')
+        .fillColor('#991B1B')
+        .text(`-${money(montoPenalizaciones)}`, totX + 12, y + 47, {
+          width: totW - 24,
+          align: 'right',
+        });
+    }
+
     // Franja destacada del neto
-    doc.roundedRect(totX, y + 48, totW, 34, 6).fill(GREEN_SOFT);
+    const netY = y + (hasPenalizaciones ? 66 : 48);
+    doc.roundedRect(totX, netY, totW, 34, 6).fill(GREEN_SOFT);
     doc
       .font('Helvetica-Bold')
       .fontSize(9.5)
       .fillColor(GREEN_DARK)
-      .text('NETO AL COMERCIO', totX + 12, y + 60);
+      .text('NETO AL COMERCIO', totX + 12, netY + 12);
     doc
       .font('Helvetica-Bold')
       .fontSize(13)
       .fillColor(GREEN_DARK)
-      .text(money(comision.montoNetoComercio), totX + 12, y + 58, {
+      .text(money(comision.montoNetoComercio), totX + 12, netY + 10, {
         width: totW - 24,
         align: 'right',
       });
