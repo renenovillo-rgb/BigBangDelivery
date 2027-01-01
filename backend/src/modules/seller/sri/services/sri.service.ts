@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { IsNull, Not, Repository } from 'typeorm';
+import { EntityManager, IsNull, Not, Repository } from 'typeorm';
 import { FacturaSriEntity, EstadoComprobanteSri } from '../entities/factura-sri.entity';
 import { SriKeyGeneratorService } from './sri-key-generator.service';
 import { SriXmlBuilderService } from './sri-xml-builder.service';
@@ -44,8 +44,17 @@ export class SriService {
   private async obtenerSiguienteSecuencial(
   vendedorId: string | null,
   tipoComprobante: '01' | '04' = '01',
+  manager?: EntityManager,
 ): Promise<string> {
-  const ultimo = await this.facturaRepo.findOne({
+  const repo = manager ? manager.getRepository(FacturaSriEntity) : this.facturaRepo;
+
+  if (manager) {
+    // Bloqueo lógico por (emisor, tipoComprobante) solo mientras dura la transacción
+    const lockKey = `${vendedorId ?? 'PLATAFORMA'}:${tipoComprobante}`;
+    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [lockKey]);
+  }
+
+  const ultimo = await repo.findOne({
     where: {
       vendedorId: vendedorId === null ? IsNull() : vendedorId,
       tipoComprobante,
@@ -245,26 +254,28 @@ export class SriService {
   }
 
   private construirItemsDesdePedido(pedido: Pedido, detalles: DetallePedido[]) {
-    const items = detalles.map((d) => ({
-      codigoPrincipal: d.productoId ?? d.id,
-      descripcion: d.nombreProducto,
-      cantidad: Number(d.cantidad),
-      precioUnitario: Number(d.precioUnitario),
-      tarifaIva: (Number(d.tarifaIva) === 15 ? 15 : 0) as 0 | 15,
-    }));
+  const items = detalles.map((d) => ({
+    codigoPrincipal: d.productoId ?? d.id,
+    descripcion: d.nombreProducto,
+    cantidad: Number(d.cantidad),
+    precioUnitario: Number(d.precioUnitario),
+    descuento: Number(d.descuento ?? 0),
+    tarifaIva: (Number(d.tarifaIva) === 15 ? 15 : 0) as 0 | 15,
+  }));
 
-    const costoEnvio = Number(pedido.costoEnvio ?? 0);
-    if (costoEnvio > 0) {
-      items.push({
-        codigoPrincipal: 'ENVIO',
-        descripcion: 'Costo de envío / entrega a domicilio',
-        cantidad: 1,
-        precioUnitario: costoEnvio,
-        tarifaIva: 0 as 0 | 15,
-      });
-    }
-    return items;
+  const costoEnvio = Number(pedido.costoEnvio ?? 0);
+  if (costoEnvio > 0) {
+    items.push({
+      codigoPrincipal: 'ENVIO',
+      descripcion: 'Costo de envío / entrega a domicilio',
+      cantidad: 1,
+      precioUnitario: costoEnvio,
+      descuento: 0,
+      tarifaIva: 0 as 0 | 15,
+    });
   }
+  return items;
+}
 
   async listarFacturas(usuarioId: string) {
     const vendedor = await this.getVendedorAutenticado(usuarioId);
@@ -368,7 +379,11 @@ export class SriService {
     detalles: DetallePedido[],
   ) {
     const existente = await this.facturaRepo.findOne({
-      where: { pedidoId: pedido.id },
+      where: {
+        pedidoId: pedido.id,
+        vendedorId: Not(IsNull()),
+        tipoComprobante: '01',
+      },
     });
     if (existente) {
       return this.formatearRespuestaFactura(
@@ -644,6 +659,24 @@ async emitirFacturaComision(params: {
   tarifaIva?: 0 | 15;
   pedidoId?: string | null;
 }) {
+
+  if (params.pedidoId) {
+    const existente = await this.facturaRepo.findOne({
+      where: {
+        pedidoId: params.pedidoId,
+        vendedorId: IsNull(),
+        tipoComprobante: '01',
+      },
+      });
+    if (existente) {
+      return this.formatearRespuestaFactura(
+        existente,
+        this.configService.get<string>('SRI_MODO_SIMULACION') !== 'false',
+        'La comisión de este pedido ya tiene una factura SRI emitida.',
+      );
+    }
+  }
+
   const emisor = this.obtenerEmisorPlataforma();
   const fechaEmision = new Date();
   const ambiente: '1' | '2' =

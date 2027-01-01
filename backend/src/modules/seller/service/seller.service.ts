@@ -6,7 +6,7 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Not, Repository } from 'typeorm';
+import { DataSource, In, Not, Repository } from 'typeorm';
 import { PerfilVendedorEntity } from '../entities/perfil-vendedor.entity';
 import { EstadoProducto, ModalidadServicio, ProductoEntity, TipoItem } from '../entities/product.entity';
 import { EstadoSolicitud, SolicitudPerfilEntity } from '../entities/solicitud-perfil.entity';
@@ -401,29 +401,66 @@ export class SellerService {
   }
 
   async createProducto(usuarioId: string, dto: CreateProductDto) {
-    const perfil = await this.getVendedorAutenticado(usuarioId);
-    await this.validarTiendaNoSuspendida(usuarioId);
-    const categoria = await this.resolverCategoria(dto.categoriaId);
+  const perfil = await this.getVendedorAutenticado(usuarioId);
+  await this.validarTiendaNoSuspendida(usuarioId);
+  const categoria = await this.resolverCategoria(dto.categoriaId);
 
-    if (dto.tipo === TipoItem.PERECIBLE) {
-      this.validarFechaCaducidadVigente(dto.fechaCaducidad);
-    }
-
-    const { borrador, ...campos } = dto;
-    if (categoria) {
-      // El nombre se toma de la base, nunca del cliente.
-      campos.categoriaId = categoria.id;
-      campos.categoriaNombre = categoria.nombre;
-    }
-    const nuevoProducto = this.productoRepo.create({
-      ...campos,
-      tarifaIva: campos.tarifaIva ?? 15,
-      vendedorId: perfil.id,
-      estado: borrador ? EstadoProducto.BORRADOR : EstadoProducto.PENDIENTE_REVISION,
-    });
-
-    return this.productoRepo.save(nuevoProducto);
+  if (dto.tipo === TipoItem.PERECIBLE) {
+    this.validarFechaCaducidadVigente(dto.fechaCaducidad);
   }
+
+  const { borrador, ...campos } = dto;
+
+  // Si no se guarda como borrador, validar el límite de productos del plan activo
+  if (!borrador) {
+    await this.validarLimiteProductos(usuarioId, perfil.id);
+  }
+
+  if (categoria) {
+    // El nombre se toma de la base, nunca del cliente.
+    campos.categoriaId = categoria.id;
+    campos.categoriaNombre = categoria.nombre;
+  }
+  const nuevoProducto = this.productoRepo.create({
+    ...campos,
+    tarifaIva: campos.tarifaIva ?? 15,
+    vendedorId: perfil.id,
+    estado: borrador ? EstadoProducto.BORRADOR : EstadoProducto.PENDIENTE_REVISION,
+  });
+
+  return this.productoRepo.save(nuevoProducto);
+}
+
+private async validarLimiteProductos(usuarioId: string, perfilId: string) {
+  const tienda = await this.tiendaRepo.findOne({ where: { vendedorId: usuarioId } });
+  if (!tienda) return;
+
+  const suscripcion = await this.suscripcionRepo.findOne({
+    where: { tiendaId: tienda.id, estado: 'activa' },
+    order: { fechaFin: 'DESC' },
+  });
+  if (!suscripcion) return;
+
+  const plan = await this.planRepo.findOne({ where: { id: suscripcion.planId } });
+  if (!plan || plan.limiteProductos == null || plan.limiteProductos <= 0) return;
+
+  const actuales = await this.productoRepo.count({
+    where: {
+      vendedorId: perfilId,
+      estado: In([
+        EstadoProducto.PENDIENTE_REVISION,
+        EstadoProducto.PUBLICADO,
+        EstadoProducto.AGOTADO,
+      ]),
+    },
+  });
+
+  if (actuales >= plan.limiteProductos) {
+    throw new ForbiddenException(
+      `Has alcanzado el límite de ${plan.limiteProductos} productos de tu plan ${plan.nombre}.`,
+    );
+  }
+}
 
   async updateProducto(usuarioId: string, productoId: string, dto: UpdateProductDto) {
     const perfil = await this.getVendedorAutenticado(usuarioId);

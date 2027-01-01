@@ -441,10 +441,17 @@ export const OrdersPage = () => {
               month: 'short',
               year: 'numeric',
             });
+            const quienCancelo =
+              pedido.canceladoPor === 'comprador'
+                ? 'Lo cancelaste'
+                : pedido.canceladoPor === 'admin'
+                  ? 'Administración lo canceló'
+                  : 'La tienda lo canceló';
+
             const reasonText = pedido.motivoCancelacion
-              ? `${pedido.canceladoPor === 'comprador' ? 'Lo cancelaste' : 'La tienda lo canceló'}: ${pedido.motivoCancelacion}`
-              : pedido.estadoPedido === 'CANCELADO' && pedido.canceladoPor === 'comprador'
-                ? 'Lo cancelaste.'
+              ? `${quienCancelo}: ${pedido.motivoCancelacion}`
+              : pedido.estadoPedido === 'CANCELADO'
+                ? `${quienCancelo}.`
                 : null;
 
             return (

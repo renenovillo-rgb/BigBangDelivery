@@ -437,18 +437,21 @@ export class PedidosService {
 
   /** Descuenta el stock; si llega a 0, el producto queda AGOTADO (sigue aprobado). */
   private async descontarStock(manager: EntityManager, borradores: BorradorPedido[]) {
-    const productos = borradores.flatMap((b) => b.productos);
-    for (const producto of productos) {
-      if (producto.stock === null || producto.stock === undefined) continue;
-      producto.stock -= borradores[0].cantidades.get(producto.id) ?? 0;
-      if (producto.stock === 0 && producto.estado === EstadoProducto.PUBLICADO) {
-        producto.estado = EstadoProducto.AGOTADO;
+    const todos: ProductoConTienda[] = [];
+    for (const b of borradores) {
+      for (const producto of b.productos) {
+        if (producto.stock === null || producto.stock === undefined) continue;
+        producto.stock -= b.cantidades.get(producto.id) ?? 0;
+        if (producto.stock === 0 && producto.estado === EstadoProducto.PUBLICADO) {
+          producto.estado = EstadoProducto.AGOTADO;
+        }
+        todos.push(producto);
       }
     }
-    // Se guardan sin la tienda mapeada (no es una columna del producto).
+    if (todos.length === 0) return;
     await manager.save(
       ProductoEntity,
-      productos.map(({ tienda: _tienda, ...p }) => p),
+      todos.map(({ tienda: _tienda, ...p }) => p),
     );
   }
 
@@ -583,16 +586,16 @@ export class PedidosService {
       : 'PLATAFORMA_TERCEROS';
 
     let facturaSri = null;
-    if (dto.estado === 'CONFIRMADO' && emisorFacturaCliente === 'PLATAFORMA_TERCEROS') {
+    if (dto.estado === 'COMPLETADO' && emisorFacturaCliente === 'PLATAFORMA_TERCEROS') {
       try {
         const resp = await this.sriService.emitirDesdePedido(usuarioId, pedido, detalles);
         facturaSri = resp.factura;
-      } catch (error){
+      } catch (error) {
         console.error(
           `Error al emitir factura SRI para el pedido ${pedido.numeroPedido}:`,
           error,
         );
-        // Si el SRI falla temporalmente, el pedido igual queda confirmado
+        // Si el SRI falla temporalmente, el pedido igual queda entregado
         // y la factura se puede emitir luego desde Ventas y facturas.
       }
     }
@@ -641,6 +644,11 @@ export class PedidosService {
       if (pedido.estadoPedido !== 'COMPLETADO') {
         throw new ConflictException(
           'Solo se puede emitir Nota de Crédito por devolución en pedidos entregados (COMPLETADO).',
+        );
+      }
+      if (pedido.estadoPago === 'reembolsado') {
+        throw new ConflictException(
+          'Este pedido ya tiene una Nota de Crédito aplicada y figura como reembolsado.',
         );
       }
 
@@ -697,8 +705,9 @@ export class PedidosService {
       }
     }
 
+    const pagosMap = await this.pagosService.mapaPorPedido([pedido.id]);
     return {
-      ...this.aVista(pedido),
+      ...this.aVista(pedido, null, pagosMap.get(pedido.id) ?? null),
       notaCreditoSri: respNc.factura,
     };
   }
@@ -816,6 +825,7 @@ export class PedidosService {
         porcentajeComision,
         montoComision,
         montoNetoComercio,
+        montoPenalizaciones: 0,
         emisorFacturaCliente,
         estadoLiquidacion: 'PENDIENTE',
       }),

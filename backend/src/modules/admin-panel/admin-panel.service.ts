@@ -180,37 +180,42 @@ export class AdminPanelService {
 
 
   async emitirSriComision(id: string) {
-  const comision = await this.comisionRepo.findOne({
-    where: { id },
-    relations: { tienda: true, pedido: true },
-  });
-  if (!comision) {
-    throw new NotFoundException(`Liquidación con ID ${id} no encontrada`);
+    const comision = await this.comisionRepo.findOne({
+      where: { id },
+      relations: { tienda: true, pedido: true },
+    });
+    if (!comision) {
+      throw new NotFoundException(`Liquidación con ID ${id} no encontrada`);
+    }
+    if (
+      comision.facturaSriId &&
+      ['AUTORIZADA', 'FIRMADA', 'RECIBIDA'].includes(comision.sriEstado ?? '')
+    ) {
+      throw new ConflictException(
+        `Esta comisión ya tiene una factura SRI en estado ${comision.sriEstado}.`,
+      );
+    }
+
+    const resultado = await this.sriService.emitirFacturaComision({
+      clienteRuc: comision.tienda.ruc,
+      clienteRazonSocial: comision.tienda.nombreComercial,
+      clienteEmail: comision.tienda.emailComercial,
+      numeroPedido: comision.pedido?.numeroPedido ?? comision.pedidoId,
+      numeroFacturaPlataforma: comision.numeroFacturaPlataforma,
+      montoComision: Number(comision.montoComision),
+      tarifaIva: 0, // Cambia a 15 si la comisión grava IVA 15%
+      pedidoId: comision.pedidoId,
+    });
+
+    await this.comisionRepo.update(id, {
+      facturaSriId: resultado.factura.id,
+      sriNumeroFactura: resultado.factura.numeroFactura,
+      sriClaveAcceso: resultado.factura.claveAcceso,
+      sriEstado: resultado.factura.estadoSri,
+    });
+
+    return resultado;
   }
-  if (comision.facturaSriId && comision.sriEstado === 'AUTORIZADA') {
-    throw new BadRequestException('Esta comisión ya tiene una factura autorizada por el SRI.');
-  }
-
-  const resultado = await this.sriService.emitirFacturaComision({
-    clienteRuc: comision.tienda.ruc,
-    clienteRazonSocial: comision.tienda.nombreComercial,
-    clienteEmail: comision.tienda.emailComercial,
-    numeroPedido: comision.pedido?.numeroPedido ?? comision.pedidoId,
-    numeroFacturaPlataforma: comision.numeroFacturaPlataforma,
-    montoComision: Number(comision.montoComision),
-    tarifaIva: 0, // Cambia a 15 si la comisión grava IVA 15%
-    pedidoId: comision.pedidoId,
-  });
-
-  await this.comisionRepo.update(id, {
-    facturaSriId: resultado.factura.id,
-    sriNumeroFactura: resultado.factura.numeroFactura,
-    sriClaveAcceso: resultado.factura.claveAcceso,
-    sriEstado: resultado.factura.estadoSri,
-  });
-
-  return resultado;
-}
 
 async generarRideComision(id: string) {
   const comision = await this.comisionRepo.findOne({ where: { id } });
@@ -560,7 +565,7 @@ async generarRideComision(id: string) {
         throw new BadRequestException('No se puede cancelar un pedido que ya fue completado');
       }
 
-      // No se marca 'reembolsado' sin reembolso real en la pasarela: se informa que está pendiente.
+      const estadoAnterior = pedido.estadoPedido;
       const requiereReembolso = pedido.estadoPago === 'pagado';
       const historialPrevio = Array.isArray(pedido.historialEstados)
         ? [...pedido.historialEstados]
@@ -585,7 +590,7 @@ async generarRideComision(id: string) {
           accion: 'PEDIDO_CANCELADO',
           entidad: 'pedido',
           entidadId: id,
-          detalle: { requiereReembolso, productosRepuestos },
+          detalle: { requiereReembolso, productosRepuestos, estadoAnterior },
         },
         manager,
       );
@@ -594,6 +599,9 @@ async generarRideComision(id: string) {
         message: 'Pedido cancelado y stock devuelto exitosamente',
         requiereReembolso,
         productosRepuestos,
+        estadoAnterior,
+        detalles,
+        pedidoCompleto: pedido,
         pedido: {
           id: pedido.id,
           numeroPedido: pedido.numeroPedido,
@@ -604,6 +612,19 @@ async generarRideComision(id: string) {
       };
     });
 
+    // Emitir Nota de Crédito SRI si el pedido ya pudo haber sido facturado
+    if (['CONFIRMADO', 'EN_PREPARACION', 'LISTO'].includes(resultado.estadoAnterior)) {
+      try {
+        await this.sriService.emitirNotaCreditoDesdePedido(
+          resultado.pedidoCompleto,
+          'Pedido cancelado desde el panel de administración.',
+          resultado.detalles,
+        );
+      } catch (error) {
+        this.logger.error(`Error al emitir Nota de Crédito del pedido ${id}:`, error);
+      }
+    }
+
     // Diagrama 4.2: liberar la preautorización o anular el cobro. Si falla, el cron lo reintenta.
     try {
       await this.pagosService.cerrarFinanciero(id);
@@ -613,7 +634,7 @@ async generarRideComision(id: string) {
       });
       if (actualizado) resultado.pedido.estadoPago = actualizado.estadoPago;
     } catch (error) {
-      console.error(`Cierre financiero pendiente del pedido ${id}:`, error);
+      this.logger.error(`Cierre financiero pendiente del pedido ${id}:`, error);
     }
 
     return {
@@ -982,23 +1003,26 @@ async generarRideComision(id: string) {
       throw new BadRequestException('Debe indicar el motivo del rechazo');
     }
 
-    const solicitud = await this.solicitudPerfilRepo.findOne({ where: { id } });
-    if (!solicitud) {
-      throw new NotFoundException(`Solicitud con ID ${id} no encontrada`);
-    }
-    if (solicitud.estado !== EstadoSolicitud.PENDIENTE) {
-      throw new BadRequestException('Esta solicitud ya fue revisada');
-    }
+    const solicitud = await this.dataSource.transaction(async (manager) => {
+      const sol = await manager.findOne(SolicitudPerfilEntity, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!sol) {
+        throw new NotFoundException(`Solicitud con ID ${id} no encontrada`);
+      }
+      if (sol.estado !== EstadoSolicitud.PENDIENTE) {
+        throw new BadRequestException('Esta solicitud ya fue revisada');
+      }
 
-    await this.dataSource.transaction(async (manager) => {
       if (estado === EstadoSolicitud.APROBADA) {
-        if (!CAMPOS_PERFIL_PERMITIDOS.has(solicitud.campoAModificar)) {
+        if (!CAMPOS_PERFIL_PERMITIDOS.has(sol.campoAModificar)) {
           throw new BadRequestException(
-            `Campo no permitido: ${solicitud.campoAModificar}`,
+            `Campo no permitido: ${sol.campoAModificar}`,
           );
         }
-        await manager.update(PerfilVendedorEntity, solicitud.vendedorId, {
-          [solicitud.campoAModificar]: solicitud.nuevoValor,
+        await manager.update(PerfilVendedorEntity, sol.vendedorId, {
+          [sol.campoAModificar]: sol.nuevoValor,
         });
       }
 
@@ -1006,6 +1030,8 @@ async generarRideComision(id: string) {
         estado,
         ...(respuesta ? { respuestaAdmin: respuesta } : {}),
       });
+
+      return sol;
     });
 
     await this.auditar(adminId, {

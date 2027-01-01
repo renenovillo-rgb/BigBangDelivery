@@ -396,6 +396,8 @@ export const adminService = {
     });
 
     if (res.status === 401) {
+      localStorage.removeItem('tokenAcceso');
+      localStorage.removeItem('usuario');
       throw new Error('Tu sesión ha expirado o no has iniciado sesión como administrador.');
     }
     if (!res.ok) {
@@ -421,6 +423,8 @@ export const adminService = {
     });
 
     if (res.status === 401) {
+      localStorage.removeItem('tokenAcceso');
+      localStorage.removeItem('usuario');
       throw new Error('Tu sesión ha expirado o no has iniciado sesión como administrador.');
     }
     if (!res.ok) {
@@ -438,6 +442,8 @@ export const adminService = {
     });
 
     if (res.status === 401) {
+      localStorage.removeItem('tokenAcceso');
+      localStorage.removeItem('usuario');
       throw new Error('Tu sesión ha expirado o no has iniciado sesión como administrador.');
     }
     if (!res.ok) {
