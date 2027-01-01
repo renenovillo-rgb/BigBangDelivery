@@ -53,12 +53,14 @@ export const SellerSalesPage = () => {
     .map((f) => {
       const pedido = f.pedidoId ? orders.find((o) => o.id === f.pedidoId) : undefined;
       const total = round2(Number(f.importeTotal));
+      const esDirecta = !pedido;
       const sub = pedido ? pedido.subtotal : round2(total / 1.15);
       const montoIva = pedido ? pedido.montoIva : round2(total - sub);
       return {
         id: f.id,
         numeroFactura: f.numeroFactura,
         numeroPedido: pedido?.numeroPedido ?? 'Directa SRI',
+        esDirecta,
         fechaCreacion: stamp(new Date(f.fechaEmision)),
         nombreCliente: f.clienteRazonSocial,
         identificacionCliente: f.clienteIdentificacion,
@@ -72,6 +74,7 @@ export const SellerSalesPage = () => {
     })
     .sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion));
 
+  const hasDirectas = invoiced.some((f) => f.esDirecta);
   const sum = (pick: (o: (typeof invoiced)[number]) => number) => round2(invoiced.reduce((s, o) => s + pick(o), 0));
   const subtotal = sum((o) => o.subtotal);
   const iva = sum((o) => o.montoIva);
@@ -268,6 +271,13 @@ export const SellerSalesPage = () => {
         <StatCard icon={Receipt} label="IVA cobrado" value={money(iva)} hint="Se declara al SRI" />
         <StatCard icon={Wallet} label="Neto a recibir" value={money(net)} hint={shipping ? `+ ${money(shipping)} de envíos` : 'Ventas menos comisión'} accent />
       </div>
+
+      {hasDirectas && (
+        <p className="rounded-2xl bg-[#F8EBC2]/70 px-4 py-2.5 text-xs text-[#6B5410]">
+          * En facturas directas sin pedido vinculado, el desglose de IVA es referencial (el
+          XML/RIDE conserva el valor exacto del SRI).
+        </p>
+      )}
 
       {invoiced.length ? (
         <div className="grid gap-6 lg:grid-cols-3">

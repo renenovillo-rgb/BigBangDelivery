@@ -477,11 +477,19 @@ export const OrdersPage = () => {
       {cancelTarget && (
         <ConfirmModal
           title={`Cancelar pedido #${cancelTarget.numeroPedido}`}
-          text="El pedido pasará a estado cancelado y el stock de los productos se repondrá automáticamente en una transacción atómica. Esta acción no se puede deshacer."
+          text={
+            ['confirmado', 'en_preparacion', 'listo'].includes(
+              normalizeEstado(cancelTarget.estadoPedido),
+            )
+              ? 'El pedido pasará a estado cancelado, se repondrá el stock automáticamente y, si ya tenía factura SRI autorizada, se emitirá la Nota de Crédito correspondiente. Esta acción no se puede deshacer.'
+              : 'El pedido pasará a estado cancelado y el stock de los productos se repondrá automáticamente en una transacción atómica. Esta acción no se puede deshacer.'
+          }
           confirmLabel="Sí, cancelar pedido"
           busy={busy}
           onConfirm={handleConfirmCancel}
-          onClose={() => setCancelTarget(null)}
+          onClose={() => {
+            if (!busy) setCancelTarget(null);
+          }}
         />
       )}
     </div>

@@ -285,6 +285,7 @@ export const SellerOrdersPage = () => {
   const [cancelId, setCancelId] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [reasonError, setReasonError] = useState(false);
+  const [submittingCancel, setSubmittingCancel] = useState(false);
 
   // Reloj en vivo para la cuenta regresiva de 30 min en pedidos PENDIENTE
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -415,7 +416,10 @@ export const SellerOrdersPage = () => {
     setAdvanceError(null);
   };
 
-  const closeCancel = () => setCancelId(null);
+  const closeCancel = () => {
+    if (submittingCancel) return;
+    setCancelId(null);
+  };
 
   const handlePhotoChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -438,13 +442,20 @@ export const SellerOrdersPage = () => {
     }
   };
 
-  const submitCancel = () => {
+  const submitCancel = async () => {
     if (!reason.trim()) {
       setReasonError(true);
       return;
     }
-    if (cancelling) void cancelOrder(cancelling.id, reason.trim());
-    closeCancel();
+    if (!cancelling) return;
+
+    setSubmittingCancel(true);
+    try {
+      await cancelOrder(cancelling.id, reason.trim());
+      setCancelId(null);
+    } finally {
+      setSubmittingCancel(false);
+    }
   };
 
   const submitInvoice = async () => {
@@ -1074,11 +1085,16 @@ export const SellerOrdersPage = () => {
           subtitle="El comprador verá el motivo que indiques."
           footer={
             <>
-              <Button variant="secondary" onClick={closeCancel}>
+              <Button variant="secondary" disabled={submittingCancel} onClick={closeCancel}>
                 Volver
               </Button>
-              <Button variant="danger" onClick={submitCancel}>
-                Confirmar
+              <Button
+                variant="danger"
+                disabled={submittingCancel}
+                onClick={() => void submitCancel()}
+              >
+                {submittingCancel && <Loader2 className="h-4 w-4 animate-spin" />}
+                {submittingCancel ? 'Cancelando…' : 'Confirmar'}
               </Button>
             </>
           }
@@ -1122,8 +1138,9 @@ export const SellerOrdersPage = () => {
             )}
             {cancelling.numeroFactura && (
               <p className="rounded-2xl bg-[#F8EBC2]/70 p-3.5 text-xs text-[#6B5410]">
-                Este pedido ya tiene la factura {cancelling.numeroFactura}. Recuerda emitir la nota
-                de crédito correspondiente. El stock volverá a tu inventario.
+                Este pedido ya tiene la factura <b>{cancelling.numeroFactura}</b>. Al cancelar, se
+                emitirá automáticamente la Nota de Crédito electrónica correspondiente ante el SRI y
+                el stock volverá a tu inventario.
               </p>
             )}
           </div>
